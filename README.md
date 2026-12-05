@@ -84,7 +84,7 @@ Raw IP literals, non-443 ports, private/loopback/link-local/CGNAT addresses, and
 
 ### 1. Build the Guest Linux Kernel & Initramfs (No Docker Required)
 
-Cross-compiles the static `vault-guestd` binary via `rust-lld` and assembles a minimal Alpine Linux image (`nodejs`, `npm`, `git`, `ripgrep`, `ca-certificates`) into `guest/out/`:
+Cross-compiles the static `vault-guestd` binary via `rust-lld` and assembles a minimal Alpine Linux image (`nodejs`, `npm`, `python3`, `py3-pip`, `git`, `ripgrep`, `ca-certificates`) into `guest/out/`:
 
 ```bash
 ./guest/build-rootfs.sh
@@ -174,3 +174,4 @@ Run the live hypervisor end-to-end smoke test on Apple Silicon (boots `guest/out
 ## Documentation & Repository Structure
 
 - **[docs/architecture.md](docs/architecture.md)** — Canonical architecture, wire protocols, five hardening invariants, hypervisor transport matrix, and `vault_core.h` C-FFI specification.
+- **[docs/debugging.md](docs/debugging.md)** — Stepping through `vault-core` and live microVM `vsock` sessions in **Zed** (`.zed/debug.json`), **Xcode** (`AgentVault.xcodeproj`), and **`lldb`** (`./scripts/build-cli.sh debug`), plus a 6-stop breakpoint tour.

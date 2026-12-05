@@ -72,7 +72,7 @@ agent-vault/
 │           └── windows_whpx.rs       # Zero-NIC Windows 11 HCS (HVSocket) & QEMU WHPX fallback
 ├── guest/
 │   ├── build-rootfs.sh               # Zero-Docker guest kernel + initramfs builder (rust-lld + Python)
-│   ├── assemble_rootfs.py            # Alpine Linux APK assembler (nodejs, npm, git, ripgrep, hv_sock/9p)
+│   ├── assemble_rootfs.py            # Alpine Linux APK assembler (nodejs, npm, python3, py3-pip, git, ripgrep)
 │   └── rootfs.manifest
 ├── macos/
 │   ├── project.yml                   # XcodeGen spec
@@ -233,7 +233,7 @@ Every guest TCP connection to `127.0.0.1:8080` is forwarded by `vault-guestd` ov
 
 4. **Mac App Store Sandbox Compliance & Persistent User Tool Volume:**
    - `AgentVault.app` runs inside the macOS App Sandbox (`com.apple.security.app-sandbox`, `com.apple.security.virtualization`, `com.apple.security.network.client`, `com.apple.security.files.user-selected.read-write`, `com.apple.security.files.bookmarks.app-scope`), persisting workspace folder access via security-scoped bookmarks.
-   - `.app/Contents/Resources/` ships only a clean, auditable Alpine Linux kernel + initramfs (`nodejs`, `npm`, `git`, `ripgrep`, `ca-certificates`)—never bundling proprietary third-party agent CLIs.
+   - `.app/Contents/Resources/` ships only a clean, auditable Alpine Linux kernel + initramfs (`nodejs`, `npm`, `python3`, `py3-pip`, `git`, `ripgrep`, `ca-certificates`)—never bundling proprietary third-party agent CLIs.
    - A per-user 4 GiB sparse `ext4` volume (`~/Library/Application Support/AgentVault/agent-tools.img`) attaches as a secondary virtio block device at `/opt/agent-tools` (`NPM_CONFIG_PREFIX=/opt/agent-tools`, `$PATH` prefixed with `/opt/agent-tools/bin`).
    - `assemble_rootfs.py` installs auto-bootstrapping shims in `/usr/local/bin` (`claude`, `agy` / `antigravity`, `codex`, `opencode`) paired with explicit installer/updater scripts (`install-claude-code`, `install-antigravity`, `install-codex`, `install-opencode`) that populate `/opt/agent-tools/bin` on first run through the allowlisted `vsock:5001` proxy.
    - On boot, `vault-guestd` symlinks `/root/.claude`, `/root/.claude.json`, `/root/.gemini`, `/root/.codex`, `/root/.config/opencode`, and `/root/.local/share/opencode` onto `/opt/agent-tools/root-state` so OAuth logins and CLI preferences survive across ephemeral microVM sessions.

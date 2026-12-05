@@ -1,0 +1,74 @@
+[
+  {
+    "label": "Debug E2E Stack (9P + Canary + MITM Proxy)",
+    "adapter": "CodeLLDB",
+    "build": {
+      "command": "cargo",
+      "args": ["test", "-p", "vault-core", "--lib", "--no-run"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    },
+    "args": [
+      "end_to_end_9p_env_read_swaps_on_approved_api_and_blocks_llm_body_exfil",
+      "--exact",
+      "--nocapture"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "sourceLanguages": ["rust"]
+  },
+  {
+    "label": "Debug Control & PTY Escape Filter (Port 5002)",
+    "adapter": "CodeLLDB",
+    "build": {
+      "command": "cargo",
+      "args": ["test", "-p", "vault-core", "--lib", "--no-run"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    },
+    "args": [
+      "blocking_socketpair_is_switched_to_nonblocking_and_streams_bootstrap_and_sanitized_pty",
+      "--exact",
+      "--nocapture"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "sourceLanguages": ["rust"]
+  },
+  {
+    "label": "Debug All vault-core Unit Tests (Single-Threaded)",
+    "adapter": "CodeLLDB",
+    "build": {
+      "command": "cargo",
+      "args": ["test", "-p", "vault-core", "--lib", "--no-run"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    },
+    "args": ["--test-threads=1", "--nocapture"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "sourceLanguages": ["rust"]
+  },
+  {
+    "label": "Debug Live MicroVM CLI (Non-Interactive Command)",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "build": {
+      "command": "$ZED_WORKTREE_ROOT/scripts/build-cli.sh",
+      "args": ["debug"],
+      "cwd": "$ZED_WORKTREE_ROOT"
+    },
+    "program": "$ZED_WORKTREE_ROOT/target/cli/agent-vault-debug",
+    "args": [
+      "$ZED_WORKTREE_ROOT",
+      "--",
+      "/bin/sh",
+      "-c",
+      "ls -la /work && head -n 5 /work/README.md"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "sourceLanguages": ["rust"]
+  },
+  {
+    "label": "Attach to Running agent-vault-debug (Ghostty)",
+    "adapter": "CodeLLDB",
+    "request": "attach",
+    "program": "$ZED_WORKTREE_ROOT/target/cli/agent-vault-debug",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "sourceLanguages": ["rust"]
+  }
+]

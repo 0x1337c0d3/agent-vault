@@ -44,6 +44,8 @@ ROOT_PACKAGES = [
     "git",
     "nodejs",
     "npm",
+    "python3",
+    "py3-pip",
     "ripgrep",
 ]
 
@@ -451,6 +453,17 @@ def main() -> None:
         if target_path in vfs:
             vfs[link_path] = vfs[target_path]
 
+    # Strip PEP 668 `EXTERNALLY-MANAGED` marker inside the sandbox VM so `pip install <pkg>`
+    # works alongside `python3 -m venv` without requiring `--break-system-packages`.
+    for k in [k for k in vfs if k.startswith("usr/lib/python") and k.endswith("/EXTERNALLY-MANAGED")]:
+        del vfs[k]
+
+    # Provide `python` -> `python3` and `pip` -> `pip3` convenience symlinks for agent scripts
+    if "usr/bin/python3" in vfs:
+        vfs.setdefault("usr/bin/python", ("symlink", 0o777, b"python3"))
+    if "usr/bin/pip3" in vfs:
+        vfs.setdefault("usr/bin/pip", ("symlink", 0o777, b"pip3"))
+
     # Extract kernel + essential virtio/vsock/9p/ext4 modules from `linux-virt`
     print(f"==> Extracting ARM64 kernel & virtio/9p/vsock/ext4 modules from {kernel_pkg.filename}...")
     kernel_apk = fetch_bytes(kernel_pkg.url, cache_dir / kernel_pkg.filename, kernel_pkg.checksum)
@@ -576,6 +589,7 @@ def main() -> None:
         '    *) export PATH="/opt/agent-tools/bin${PATH:+:$PATH}" ;;\n'
         'esac\n'
         'export NPM_CONFIG_PREFIX="${NPM_CONFIG_PREFIX:-/opt/agent-tools}"\n'
+        'export PYTHONUSERBASE="${PYTHONUSERBASE:-/opt/agent-tools}"\n'
         'case "$-" in\n'
         '    *i*)\n'
         '        if [ -n "${BASH_VERSION:-}" ]; then\n'

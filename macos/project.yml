@@ -27,6 +27,9 @@ targets:
         excludes:
           - "**/*.entitlements"
           - "Info.plist"
+      - path: ../crates/vault-core/src
+        name: vault-core
+        buildPhase: none
     dependencies:
       - package: SwiftTerm
       - sdk: Virtualization.framework
@@ -95,6 +98,9 @@ targets:
       - path: AgentVaultCLI
         excludes:
           - "**/*.entitlements"
+      - path: ../crates/vault-core/src
+        name: vault-core
+        buildPhase: none
     dependencies:
       - sdk: Virtualization.framework
       - sdk: CoreFoundation.framework
@@ -122,6 +128,7 @@ targets:
           - "$(SRCROOT)/../crates/vault-core/include"
       configs:
         Debug:
+          CODE_SIGN_ENTITLEMENTS: AgentVaultCLI/AgentVaultCLI.debug.entitlements
           LIBRARY_SEARCH_PATHS:
             - "$(inherited)"
             - "$(SRCROOT)/../target/aarch64-apple-darwin/debug"

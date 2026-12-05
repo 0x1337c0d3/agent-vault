@@ -32,12 +32,19 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		04780E87790515EB3BBAC9F3 /* control.rs */ = {isa = PBXFileReference; path = control.rs; sourceTree = "<group>"; };
+		07B8A0226E5174BEE2FC1F3A /* pty_filter.rs */ = {isa = PBXFileReference; path = pty_filter.rs; sourceTree = "<group>"; };
+		0A0EAD234E4951353C395FA1 /* proxy.rs */ = {isa = PBXFileReference; path = proxy.rs; sourceTree = "<group>"; };
 		0E7A7770329E6E76B66074FF /* JitApprovalBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JitApprovalBanner.swift; sourceTree = "<group>"; };
 		111271591DC114441DF74A05 /* SandboxVMController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SandboxVMController.swift; sourceTree = "<group>"; };
 		1B8A09670F86550DDE58CFED /* VaultSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSessionStore.swift; sourceTree = "<group>"; };
 		1DF11ACB38D3FEF41C193465 /* VaultTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultTheme.swift; sourceTree = "<group>"; };
 		22DC7AF878B3C8C4B59B0512 /* SparseDiskManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SparseDiskManager.swift; sourceTree = "<group>"; };
+		350E55EF1723531F23C17C02 /* events.rs */ = {isa = PBXFileReference; path = events.rs; sourceTree = "<group>"; };
+		3763E22E9E84F592B2A4B680 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
 		411C9293C34EC4E616999E22 /* AgentVaultApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentVaultApp.swift; sourceTree = "<group>"; };
+		48FAB8E06E63A37F41A00447 /* canary.rs */ = {isa = PBXFileReference; path = canary.rs; sourceTree = "<group>"; };
+		5C4472A69B3218E58EC69268 /* fs_9p.rs */ = {isa = PBXFileReference; path = fs_9p.rs; sourceTree = "<group>"; };
 		5FD4CFE7A68604AB2AEF6F2D /* WorkspaceWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWindowView.swift; sourceTree = "<group>"; };
 		677645227D1C06941E773141 /* VaultCoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultCoreBridge.swift; sourceTree = "<group>"; };
 		78E04D2AD8B3C39CBC7E40B8 /* DropChamberView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DropChamberView.swift; sourceTree = "<group>"; };
@@ -51,6 +58,7 @@
 		D34BB29AF84B03A84ED3FD64 /* RootContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootContentView.swift; sourceTree = "<group>"; };
 		D84339C388823A698C9FCA46 /* TerminalSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurfaceView.swift; sourceTree = "<group>"; };
 		E8AED26C830322A86CD164ED /* AgentVault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AgentVault.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EBAC409C605EDB6A0D8639B3 /* audit.rs */ = {isa = PBXFileReference; path = audit.rs; sourceTree = "<group>"; };
 		ED11DC5569F9B9F6B6F979F4 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		F35A39B0D8C433CA16C6AE01 /* AgentVaultCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentVaultCLI.swift; sourceTree = "<group>"; };
 		FF7BE3E0AE0E9D73929F56A9 /* Virtualization.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Virtualization.framework; path = System/Library/Frameworks/Virtualization.framework; sourceTree = SDKROOT; };
@@ -86,6 +94,7 @@
 			children = (
 				A8E98743C80ABC52BF11BF30 /* AgentVault */,
 				2EB25A88FF85DBA5F71DBE28 /* AgentVaultCLI */,
+				E9C6B1E5D6B52363DD71F890 /* vault-core */,
 				98556C435F23BDBF0472296C /* Frameworks */,
 				7C6CCCF95B5B48BCEF4EED4C /* Products */,
 			);
@@ -162,6 +171,22 @@
 				5FD4CFE7A68604AB2AEF6F2D /* WorkspaceWindowView.swift */,
 			);
 			path = UI;
+			sourceTree = "<group>";
+		};
+		E9C6B1E5D6B52363DD71F890 /* vault-core */ = {
+			isa = PBXGroup;
+			children = (
+				EBAC409C605EDB6A0D8639B3 /* audit.rs */,
+				48FAB8E06E63A37F41A00447 /* canary.rs */,
+				04780E87790515EB3BBAC9F3 /* control.rs */,
+				350E55EF1723531F23C17C02 /* events.rs */,
+				5C4472A69B3218E58EC69268 /* fs_9p.rs */,
+				3763E22E9E84F592B2A4B680 /* lib.rs */,
+				0A0EAD234E4951353C395FA1 /* proxy.rs */,
+				07B8A0226E5174BEE2FC1F3A /* pty_filter.rs */,
+			);
+			name = "vault-core";
+			path = "../crates/vault-core/src";
 			sourceTree = "<group>";
 		};
 		F4762319FB83468A260D1775 /* VM */ = {
@@ -509,7 +534,7 @@
 		C1A8B7C627620E8046358E88 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = AgentVaultCLI/AgentVaultCLI.entitlements;
+				CODE_SIGN_ENTITLEMENTS = AgentVaultCLI/AgentVaultCLI.debug.entitlements;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
