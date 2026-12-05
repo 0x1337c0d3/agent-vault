@@ -1,0 +1,656 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		016C7963B799702A0090C105 /* TerminalSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84339C388823A698C9FCA46 /* TerminalSurfaceView.swift */; };
+		15B3FBC6972B2D053C07C2A1 /* AgentVaultCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F35A39B0D8C433CA16C6AE01 /* AgentVaultCLI.swift */; };
+		1763115ABF7CD40766B201F0 /* VaultSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B8A09670F86550DDE58CFED /* VaultSessionStore.swift */; };
+		1A5BC3C91416AB34AB5500CA /* WorkspaceWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FD4CFE7A68604AB2AEF6F2D /* WorkspaceWindowView.swift */; };
+		2CCD3AD9DF34644EAEEF8F23 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ED11DC5569F9B9F6B6F979F4 /* Security.framework */; };
+		2FDF935D87A263FEF5CA957C /* VaultCoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 677645227D1C06941E773141 /* VaultCoreBridge.swift */; };
+		458F6904A0C9A0365A33D2DF /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B01E0569AA3A38AC85FD468A /* CoreFoundation.framework */; };
+		5444CBC45326568F15AF1A66 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ED11DC5569F9B9F6B6F979F4 /* Security.framework */; };
+		5C5D80AFCAF3410C419611E0 /* DropChamberView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E04D2AD8B3C39CBC7E40B8 /* DropChamberView.swift */; };
+		61CE71333A12983D15A78605 /* VsockConnectionTable.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC5324D4AE1D7AC0A8F13E80 /* VsockConnectionTable.swift */; };
+		6A2C3E76C99C50544C043BBF /* SparseDiskManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DC7AF878B3C8C4B59B0512 /* SparseDiskManager.swift */; };
+		7C4766DF9C1053DE1296947C /* VaultModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79948596DF0770973C2466F /* VaultModels.swift */; };
+		7D91890738D6EB661B49B990 /* AgentVaultApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 411C9293C34EC4E616999E22 /* AgentVaultApp.swift */; };
+		84400924CED2543F2B7C4F0C /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A37B4C356B7D7A7FD357778B /* SystemConfiguration.framework */; };
+		A36ADA025A2F01A62D4F55C9 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = C4459C7D4C868B6C47B0B951 /* SwiftTerm */; };
+		B231F8EEC7F9AC60DF3444B1 /* JitApprovalBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E7A7770329E6E76B66074FF /* JitApprovalBanner.swift */; };
+		B23BAF58C9971BA7FDB71BB2 /* WireInspectorPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80A418282C1B149135BB5427 /* WireInspectorPopover.swift */; };
+		BC981862EDFB9D643BAED9CA /* VaultTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DF11ACB38D3FEF41C193465 /* VaultTheme.swift */; };
+		DD3CFA35B2DCE5660562369E /* Virtualization.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FF7BE3E0AE0E9D73929F56A9 /* Virtualization.framework */; };
+		E12074FDF69F5F0E78E898C2 /* SandboxVMController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 111271591DC114441DF74A05 /* SandboxVMController.swift */; };
+		E5CCC869B68F76471EEA9CEB /* Virtualization.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FF7BE3E0AE0E9D73929F56A9 /* Virtualization.framework */; };
+		EB0C07273D66B8B73FFC0C70 /* RootContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D34BB29AF84B03A84ED3FD64 /* RootContentView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0E7A7770329E6E76B66074FF /* JitApprovalBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JitApprovalBanner.swift; sourceTree = "<group>"; };
+		111271591DC114441DF74A05 /* SandboxVMController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SandboxVMController.swift; sourceTree = "<group>"; };
+		1B8A09670F86550DDE58CFED /* VaultSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSessionStore.swift; sourceTree = "<group>"; };
+		1DF11ACB38D3FEF41C193465 /* VaultTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultTheme.swift; sourceTree = "<group>"; };
+		22DC7AF878B3C8C4B59B0512 /* SparseDiskManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SparseDiskManager.swift; sourceTree = "<group>"; };
+		411C9293C34EC4E616999E22 /* AgentVaultApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentVaultApp.swift; sourceTree = "<group>"; };
+		5FD4CFE7A68604AB2AEF6F2D /* WorkspaceWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWindowView.swift; sourceTree = "<group>"; };
+		677645227D1C06941E773141 /* VaultCoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultCoreBridge.swift; sourceTree = "<group>"; };
+		78E04D2AD8B3C39CBC7E40B8 /* DropChamberView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DropChamberView.swift; sourceTree = "<group>"; };
+		7F71BB547D21AC92A0E189A6 /* AgentVaultCLI */ = {isa = PBXFileReference; includeInIndex = 0; path = AgentVaultCLI; sourceTree = BUILT_PRODUCTS_DIR; };
+		80A418282C1B149135BB5427 /* WireInspectorPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireInspectorPopover.swift; sourceTree = "<group>"; };
+		A37B4C356B7D7A7FD357778B /* SystemConfiguration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; };
+		A79948596DF0770973C2466F /* VaultModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultModels.swift; sourceTree = "<group>"; };
+		B01E0569AA3A38AC85FD468A /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
+		BA045863780517F3F29385EB /* BridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BridgingHeader.h; sourceTree = "<group>"; };
+		BC5324D4AE1D7AC0A8F13E80 /* VsockConnectionTable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VsockConnectionTable.swift; sourceTree = "<group>"; };
+		D34BB29AF84B03A84ED3FD64 /* RootContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootContentView.swift; sourceTree = "<group>"; };
+		D84339C388823A698C9FCA46 /* TerminalSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurfaceView.swift; sourceTree = "<group>"; };
+		E8AED26C830322A86CD164ED /* AgentVault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AgentVault.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		ED11DC5569F9B9F6B6F979F4 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		F35A39B0D8C433CA16C6AE01 /* AgentVaultCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentVaultCLI.swift; sourceTree = "<group>"; };
+		FF7BE3E0AE0E9D73929F56A9 /* Virtualization.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Virtualization.framework; path = System/Library/Frameworks/Virtualization.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		BE8D50A37913772AE970B402 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A36ADA025A2F01A62D4F55C9 /* SwiftTerm in Frameworks */,
+				E5CCC869B68F76471EEA9CEB /* Virtualization.framework in Frameworks */,
+				2CCD3AD9DF34644EAEEF8F23 /* Security.framework in Frameworks */,
+				84400924CED2543F2B7C4F0C /* SystemConfiguration.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CE2BDAE546454E87BD433A99 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DD3CFA35B2DCE5660562369E /* Virtualization.framework in Frameworks */,
+				458F6904A0C9A0365A33D2DF /* CoreFoundation.framework in Frameworks */,
+				5444CBC45326568F15AF1A66 /* Security.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		2A9913F8C01CA7A8398C79A7 = {
+			isa = PBXGroup;
+			children = (
+				A8E98743C80ABC52BF11BF30 /* AgentVault */,
+				2EB25A88FF85DBA5F71DBE28 /* AgentVaultCLI */,
+				98556C435F23BDBF0472296C /* Frameworks */,
+				7C6CCCF95B5B48BCEF4EED4C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		2EB25A88FF85DBA5F71DBE28 /* AgentVaultCLI */ = {
+			isa = PBXGroup;
+			children = (
+				F35A39B0D8C433CA16C6AE01 /* AgentVaultCLI.swift */,
+			);
+			path = AgentVaultCLI;
+			sourceTree = "<group>";
+		};
+		42BE46CFB600BE5B505F0B56 /* Bridge */ = {
+			isa = PBXGroup;
+			children = (
+				677645227D1C06941E773141 /* VaultCoreBridge.swift */,
+				A79948596DF0770973C2466F /* VaultModels.swift */,
+				BC5324D4AE1D7AC0A8F13E80 /* VsockConnectionTable.swift */,
+			);
+			path = Bridge;
+			sourceTree = "<group>";
+		};
+		4434B6AB6F3F69C13E7BCA58 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				411C9293C34EC4E616999E22 /* AgentVaultApp.swift */,
+				1B8A09670F86550DDE58CFED /* VaultSessionStore.swift */,
+				1DF11ACB38D3FEF41C193465 /* VaultTheme.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		7C6CCCF95B5B48BCEF4EED4C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E8AED26C830322A86CD164ED /* AgentVault.app */,
+				7F71BB547D21AC92A0E189A6 /* AgentVaultCLI */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		98556C435F23BDBF0472296C /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				B01E0569AA3A38AC85FD468A /* CoreFoundation.framework */,
+				ED11DC5569F9B9F6B6F979F4 /* Security.framework */,
+				A37B4C356B7D7A7FD357778B /* SystemConfiguration.framework */,
+				FF7BE3E0AE0E9D73929F56A9 /* Virtualization.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		A8E98743C80ABC52BF11BF30 /* AgentVault */ = {
+			isa = PBXGroup;
+			children = (
+				BA045863780517F3F29385EB /* BridgingHeader.h */,
+				4434B6AB6F3F69C13E7BCA58 /* App */,
+				42BE46CFB600BE5B505F0B56 /* Bridge */,
+				E918906E4695CD4A41AFB3EC /* UI */,
+				F4762319FB83468A260D1775 /* VM */,
+			);
+			path = AgentVault;
+			sourceTree = "<group>";
+		};
+		E918906E4695CD4A41AFB3EC /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				78E04D2AD8B3C39CBC7E40B8 /* DropChamberView.swift */,
+				0E7A7770329E6E76B66074FF /* JitApprovalBanner.swift */,
+				D34BB29AF84B03A84ED3FD64 /* RootContentView.swift */,
+				D84339C388823A698C9FCA46 /* TerminalSurfaceView.swift */,
+				80A418282C1B149135BB5427 /* WireInspectorPopover.swift */,
+				5FD4CFE7A68604AB2AEF6F2D /* WorkspaceWindowView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		F4762319FB83468A260D1775 /* VM */ = {
+			isa = PBXGroup;
+			children = (
+				111271591DC114441DF74A05 /* SandboxVMController.swift */,
+				22DC7AF878B3C8C4B59B0512 /* SparseDiskManager.swift */,
+			);
+			path = VM;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3E2AC88093355A58F33B8496 /* AgentVaultCLI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 69D94C5EC380A938F81C999A /* Build configuration list for PBXNativeTarget "AgentVaultCLI" */;
+			buildPhases = (
+				4A2FA26DD083FAD4D58D84BE /* Build Rust vault-core staticlib */,
+				C16B248BC509E1A39091ED7A /* Sources */,
+				CE2BDAE546454E87BD433A99 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AgentVaultCLI;
+			packageProductDependencies = (
+			);
+			productName = AgentVaultCLI;
+			productReference = 7F71BB547D21AC92A0E189A6 /* AgentVaultCLI */;
+			productType = "com.apple.product-type.tool";
+		};
+		CF8BC749B810EE2A12C48918 /* AgentVault */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9F6158C8A5DC9728EE681E59 /* Build configuration list for PBXNativeTarget "AgentVault" */;
+			buildPhases = (
+				098622CC2A53DAF735DF3748 /* Build Rust vault-core staticlib */,
+				D11A45FF111979CEB618159E /* Sources */,
+				BE8D50A37913772AE970B402 /* Frameworks */,
+				06B8A1FCCA40523516230B11 /* Bundle Guest Kernel, Initramfs, and Companion CLI */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AgentVault;
+			packageProductDependencies = (
+				C4459C7D4C868B6C47B0B951 /* SwiftTerm */,
+			);
+			productName = AgentVault;
+			productReference = E8AED26C830322A86CD164ED /* AgentVault.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E9E9968DC8FD3EE012D52638 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					3E2AC88093355A58F33B8496 = {
+						ProvisioningStyle = Manual;
+					};
+					CF8BC749B810EE2A12C48918 = {
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = FAB2D9E9A535D321831AD36E /* Build configuration list for PBXProject "AgentVault" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 2A9913F8C01CA7A8398C79A7;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				8A8F65FAE855D971960610C5 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 7C6CCCF95B5B48BCEF4EED4C /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				CF8BC749B810EE2A12C48918 /* AgentVault */,
+				3E2AC88093355A58F33B8496 /* AgentVaultCLI */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		06B8A1FCCA40523516230B11 /* Bundle Guest Kernel, Initramfs, and Companion CLI */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle Guest Kernel, Initramfs, and Companion CLI";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "GUEST_SRC=\"${SRCROOT}/../guest/out\"\nGUEST_DST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Guest\"\nif [ -f \"${GUEST_SRC}/vmlinuz\" ] && [ -f \"${GUEST_SRC}/initramfs.cpio.gz\" ]; then\n  mkdir -p \"${GUEST_DST}\"\n  cp -f \"${GUEST_SRC}/vmlinuz\" \"${GUEST_DST}/vmlinuz\"\n  cp -f \"${GUEST_SRC}/initramfs.cpio.gz\" \"${GUEST_DST}/initramfs.cpio.gz\"\nfi\nCLI_SRC=\"${SRCROOT}/../target/cli/agent-vault\"\nif [ -f \"${CLI_SRC}\" ]; then\n  cp -f \"${CLI_SRC}\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  codesign --force --sign - --entitlements \"${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\nfi\n";
+		};
+		098622CC2A53DAF735DF3748 /* Build Rust vault-core staticlib */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust vault-core staticlib";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\nif [ \"${CONFIGURATION}\" = \"Release\" ]; then\n  \"${SRCROOT}/../scripts/build-rust.sh\" release\nelse\n  \"${SRCROOT}/../scripts/build-rust.sh\" debug\nfi\n";
+		};
+		4A2FA26DD083FAD4D58D84BE /* Build Rust vault-core staticlib */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust vault-core staticlib";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\nif [ \"${CONFIGURATION}\" = \"Release\" ]; then\n  \"${SRCROOT}/../scripts/build-rust.sh\" release\nelse\n  \"${SRCROOT}/../scripts/build-rust.sh\" debug\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		C16B248BC509E1A39091ED7A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				15B3FBC6972B2D053C07C2A1 /* AgentVaultCLI.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D11A45FF111979CEB618159E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7D91890738D6EB661B49B990 /* AgentVaultApp.swift in Sources */,
+				5C5D80AFCAF3410C419611E0 /* DropChamberView.swift in Sources */,
+				B231F8EEC7F9AC60DF3444B1 /* JitApprovalBanner.swift in Sources */,
+				EB0C07273D66B8B73FFC0C70 /* RootContentView.swift in Sources */,
+				E12074FDF69F5F0E78E898C2 /* SandboxVMController.swift in Sources */,
+				6A2C3E76C99C50544C043BBF /* SparseDiskManager.swift in Sources */,
+				016C7963B799702A0090C105 /* TerminalSurfaceView.swift in Sources */,
+				2FDF935D87A263FEF5CA957C /* VaultCoreBridge.swift in Sources */,
+				7C4766DF9C1053DE1296947C /* VaultModels.swift in Sources */,
+				1763115ABF7CD40766B201F0 /* VaultSessionStore.swift in Sources */,
+				BC981862EDFB9D643BAED9CA /* VaultTheme.swift in Sources */,
+				61CE71333A12983D15A78605 /* VsockConnectionTable.swift in Sources */,
+				B23BAF58C9971BA7FDB71BB2 /* WireInspectorPopover.swift in Sources */,
+				1A5BC3C91416AB34AB5500CA /* WorkspaceWindowView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		0207380A0849465A2D5E2737 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		3F0D25D42551ACD14D2F9686 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AgentVaultCLI/AgentVaultCLI.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/vault-core/include",
+				);
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/aarch64-apple-darwin/release",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lvault_core",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.agentvault.AgentVaultCLI;
+				PRODUCT_NAME = "agent-vault";
+				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = AgentVault/BridgingHeader.h;
+			};
+			name = Release;
+		};
+		5498BB6C878CCE4D6E2B3586 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = AgentVault/AgentVault.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/vault-core/include",
+				);
+				INFOPLIST_FILE = AgentVault/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/aarch64-apple-darwin/debug",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lvault_core",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.agentvault.macos;
+				PRODUCT_NAME = AgentVault;
+				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = AgentVault/BridgingHeader.h;
+			};
+			name = Debug;
+		};
+		8DCFA625963CA6B7CD96D01D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = AgentVault/AgentVault.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/vault-core/include",
+				);
+				INFOPLIST_FILE = AgentVault/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/aarch64-apple-darwin/release",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lvault_core",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.agentvault.macos;
+				PRODUCT_NAME = AgentVault;
+				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = AgentVault/BridgingHeader.h;
+			};
+			name = Release;
+		};
+		C1A8B7C627620E8046358E88 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AgentVaultCLI/AgentVaultCLI.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/vault-core/include",
+				);
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/aarch64-apple-darwin/debug",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lvault_core",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.agentvault.AgentVaultCLI;
+				PRODUCT_NAME = "agent-vault";
+				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = AgentVault/BridgingHeader.h;
+			};
+			name = Debug;
+		};
+		CB7DA4D36A7E5C4099B97CB8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		69D94C5EC380A938F81C999A /* Build configuration list for PBXNativeTarget "AgentVaultCLI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C1A8B7C627620E8046358E88 /* Debug */,
+				3F0D25D42551ACD14D2F9686 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		9F6158C8A5DC9728EE681E59 /* Build configuration list for PBXNativeTarget "AgentVault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5498BB6C878CCE4D6E2B3586 /* Debug */,
+				8DCFA625963CA6B7CD96D01D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FAB2D9E9A535D321831AD36E /* Build configuration list for PBXProject "AgentVault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CB7DA4D36A7E5C4099B97CB8 /* Debug */,
+				0207380A0849465A2D5E2737 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		8A8F65FAE855D971960610C5 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.2.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		C4459C7D4C868B6C47B0B951 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8A8F65FAE855D971960610C5 /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = E9E9968DC8FD3EE012D52638 /* Project object */;
+}

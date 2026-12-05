@@ -1,0 +1,39 @@
+# Rust / Cargo
+# (Cargo.lock is intentionally tracked since this repo builds applications/binaries.)
+target/
+**/*.rs.bk
+*.pdb
+
+# macOS / Xcode / Swift
+macos/Build/
+DerivedData/
+xcuserdata/
+.build/
+.swiftpm/
+*.hmap
+*.dSYM
+*.dSYM.zip
+
+# Guest VM & Disk Images
+guest/out/
+*.img
+__pycache__/
+*.py[cod]
+
+# Tauri / Frontend
+tauri/node_modules/
+tauri/dist/
+tauri/src-tauri/gen/
+*.tsbuildinfo
+
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# macOS Finder / iCloud
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+*.icloud

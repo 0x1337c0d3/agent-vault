@@ -1,0 +1,12 @@
+[package]
+name = "vault-guestd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vault-guestd"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"

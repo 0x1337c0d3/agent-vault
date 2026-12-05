@@ -1,0 +1,191 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+use vault_core::canary::WorkspaceManifest;
+use vault_core::events::VaultEvent;
+use vault_core::{scan_workspace_manifest_rust, VaultSession};
+use vault_vmm::{
+    detect_host_backend, start_vm_or_loopback, RunningVm, VmLaunchSpec, VmmBackendKind,
+};
+
+struct ActiveSession {
+    session: Arc<VaultSession>,
+    vm: RunningVm,
+}
+
+#[derive(Default)]
+struct AppState {
+    active: Mutex<Option<ActiveSession>>,
+}
+
+#[tauri::command]
+fn detect_vmm_label() -> String {
+    match detect_host_backend().0 {
+        VmmBackendKind::LinuxFirecrackerKvm => "Firecracker · /dev/kvm".to_string(),
+        VmmBackendKind::WindowsHcsWhpx => "Windows HCS · HVSocket".to_string(),
+        VmmBackendKind::WindowsQemuWhpx => "Windows WHPX".to_string(),
+        VmmBackendKind::LoopbackPreview => "Loopback Wire Harness".to_string(),
+    }
+}
+
+#[tauri::command]
+fn scan_workspace(path: String) -> Result<WorkspaceManifest, String> {
+    scan_workspace_manifest_rust(Path::new(&path))
+}
+
+#[tauri::command]
+fn launch_sandbox(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<String, String> {
+    // Shut down any prior session first (`Zeroize`s old secrets)
+    if let Ok(mut guard) = state.active.lock() {
+        *guard = None;
+    }
+
+    let workspace_root = PathBuf::from(&path);
+    let app_ev = app.clone();
+    let app_pty = app.clone();
+
+    let session = Arc::new(VaultSession::new_rust(
+        workspace_root.clone(),
+        move |event: VaultEvent| {
+            let _ = app_ev.emit("vault-core-event", &event);
+        },
+        move |bytes: &[u8]| {
+            let _ = app_pty.emit("vault-pty-output", bytes.to_vec());
+        },
+    )?);
+
+    let resource_dir = app
+        .path()
+        .resource_dir()
+        .unwrap_or_else(|_| PathBuf::from("."));
+    let app_data_dir = app
+        .path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("agent-vault"));
+    let _ = std::fs::create_dir_all(&app_data_dir);
+
+    let (kernel_path, initramfs_path) = resolve_guest_assets(&resource_dir);
+    let tools_disk_path = ensure_sparse_tools_disk(&app_data_dir).ok();
+
+    let spec = VmLaunchSpec {
+        workspace_root,
+        kernel_path,
+        initramfs_path,
+        tools_disk_path,
+        vcpu_count: 4,
+        memory_mib: 4096,
+    };
+
+    let vm = start_vm_or_loopback(
+        &spec,
+        Arc::clone(&session),
+        false,
+        Arc::new(|_line| {}),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mode_label = match vm.kind {
+        VmmBackendKind::LinuxFirecrackerKvm => "Firecracker · /dev/kvm",
+        VmmBackendKind::WindowsHcsWhpx => "Windows HCS · HVSocket",
+        VmmBackendKind::WindowsQemuWhpx => "Windows WHPX",
+        VmmBackendKind::LoopbackPreview => "Loopback · vsock:5002",
+    }
+    .to_string();
+
+    if let Ok(mut guard) = state.active.lock() {
+        *guard = Some(ActiveSession { session, vm });
+    }
+
+    Ok(mode_label)
+}
+
+#[tauri::command]
+fn pty_write(state: State<'_, AppState>, bytes: Vec<u8>) {
+    if let Ok(guard) = state.active.lock() {
+        if let Some(ref active) = *guard {
+            let _ = active.session.pty_write(&bytes);
+        }
+    }
+}
+
+#[tauri::command]
+fn pty_resize(state: State<'_, AppState>, cols: u16, rows: u16) {
+    if let Ok(guard) = state.active.lock() {
+        if let Some(ref active) = *guard {
+            let _ = active.session.pty_resize(cols, rows);
+        }
+    }
+}
+
+#[tauri::command]
+fn resolve_jit(state: State<'_, AppState>, request_id: u64, allow: bool) {
+    if let Ok(guard) = state.active.lock() {
+        if let Some(ref active) = *guard {
+            let _ = active.session.resolve_jit(request_id, allow);
+        }
+    }
+}
+
+#[tauri::command]
+fn emergency_kill(state: State<'_, AppState>) {
+    if let Ok(mut guard) = state.active.lock() {
+        if let Some(active) = guard.take() {
+            active.vm.stop();
+            drop(active);
+        }
+    }
+}
+
+fn resolve_guest_assets(resource_dir: &Path) -> (PathBuf, PathBuf) {
+    let candidates = [
+        resource_dir.join("Guest"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../guest/out"),
+    ];
+    for dir in candidates {
+        let k = dir.join("vmlinuz");
+        let i = dir.join("initramfs.cpio.gz");
+        if k.exists() && i.exists() {
+            return (k, i);
+        }
+    }
+    (
+        resource_dir.join("Guest/vmlinuz"),
+        resource_dir.join("Guest/initramfs.cpio.gz"),
+    )
+}
+
+fn ensure_sparse_tools_disk(app_data_dir: &Path) -> std::io::Result<PathBuf> {
+    let disk = app_data_dir.join("agent-tools.img");
+    if !disk.exists() {
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&disk)?;
+        f.set_len(4 * 1024 * 1024 * 1024)?;
+    }
+    Ok(disk)
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            detect_vmm_label,
+            scan_workspace,
+            launch_sandbox,
+            pty_write,
+            pty_resize,
+            resolve_jit,
+            emergency_kill,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Agent Vault Tauri application");
+}

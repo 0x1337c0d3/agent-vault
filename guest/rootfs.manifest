@@ -1,0 +1,17 @@
+# Clean Mac App Store-compliant Alpine ARM64/x86_64 base packages.
+# Third-party agent CLIs (Claude Code, Google Antigravity, OpenAI Codex, OpenCode) are
+# intentionally NOT bundled here; auto-bootstrapping shims in /usr/local/bin install them on
+# first launch onto the user's persistent sparse volume (/opt/agent-tools).
+alpine-baselayout
+bash
+busybox
+ca-certificates
+coreutils
+curl
+e2fsprogs
+e2fsprogs-extra
+git
+linux-virt
+nodejs
+npm
+ripgrep
