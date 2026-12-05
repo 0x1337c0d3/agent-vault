@@ -225,11 +225,213 @@ pub fn standard_guest_env() -> Vec<(&'static str, &'static str)> {
 #[cfg(target_os = "linux")]
 mod linux_runtime {
     use super::*;
+    use std::collections::HashMap;
     use std::ffi::CString;
     use std::net::{TcpListener, TcpStream};
-    use std::os::fd::{FromRawFd, IntoRawFd, RawFd};
-    use std::process::Command;
+    use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
     use std::os::unix::process::CommandExt;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    const VIRTSERIAL_MUX_PORT_NAME: &str = "agent-vault.mux";
+    const MUX_MAGIC: [u8; 4] = *b"AVMX";
+    const MUX_HEADER_LEN: usize = 17;
+    const MUX_CMD_SYN: u8 = 0x01;
+    const MUX_CMD_DATA: u8 = 0x02;
+    const MUX_CMD_FIN: u8 = 0x03;
+    const MUX_MAX_CHUNK: usize = 64 * 1024;
+
+    struct GuestVirtSerialMux {
+        writer: Mutex<std::fs::File>,
+        streams: Mutex<HashMap<u32, std::fs::File>>,
+        next_id: AtomicU32,
+    }
+
+    impl GuestVirtSerialMux {
+        fn send_frame(&self, cmd: u8, stream_id: u32, port: u32, payload: &[u8]) -> io::Result<()> {
+            let mut hdr = [0u8; MUX_HEADER_LEN];
+            hdr[0..4].copy_from_slice(&MUX_MAGIC);
+            hdr[4] = cmd;
+            hdr[5..9].copy_from_slice(&stream_id.to_be_bytes());
+            hdr[9..13].copy_from_slice(&port.to_be_bytes());
+            hdr[13..17].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+
+            let mut guard = self
+                .writer
+                .lock()
+                .map_err(|_| io::Error::other("virtserial mux writer poisoned"))?;
+            guard.write_all(&hdr)?;
+            if !payload.is_empty() {
+                guard.write_all(payload)?;
+            }
+            guard.flush()
+        }
+
+        fn open_stream(self: &Arc<Self>, port: u32) -> io::Result<std::fs::File> {
+            let mut pair = [-1i32; 2];
+            let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()) };
+            if rc < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            unsafe {
+                let flags0 = libc::fcntl(pair[0], libc::F_GETFD);
+                if flags0 >= 0 {
+                    let _ = libc::fcntl(pair[0], libc::F_SETFD, flags0 | libc::FD_CLOEXEC);
+                }
+                let flags1 = libc::fcntl(pair[1], libc::F_GETFD);
+                if flags1 >= 0 {
+                    let _ = libc::fcntl(pair[1], libc::F_SETFD, flags1 | libc::FD_CLOEXEC);
+                }
+            }
+
+            let caller_file = unsafe { std::fs::File::from_raw_fd(pair[0]) };
+            let mux_write_side = unsafe { std::fs::File::from_raw_fd(pair[1]) };
+            let mut mux_read_side = mux_write_side.try_clone()?;
+
+            let stream_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut map) = self.streams.lock() {
+                map.insert(stream_id, mux_write_side);
+            }
+
+            if let Err(err) = self.send_frame(MUX_CMD_SYN, stream_id, port, &[]) {
+                if let Ok(mut map) = self.streams.lock() {
+                    map.remove(&stream_id);
+                }
+                return Err(err);
+            }
+
+            let mux_ref = Arc::clone(self);
+            std::thread::spawn(move || {
+                let mut buf = vec![0u8; MUX_MAX_CHUNK];
+                loop {
+                    match mux_read_side.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if mux_ref
+                                .send_frame(MUX_CMD_DATA, stream_id, port, &buf[..n])
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut map) = mux_ref.streams.lock() {
+                    map.remove(&stream_id);
+                }
+                let _ = mux_ref.send_frame(MUX_CMD_FIN, stream_id, port, &[]);
+            });
+
+            Ok(caller_file)
+        }
+    }
+
+    fn discover_virtserial_mux_device() -> Option<std::path::PathBuf> {
+        let entries = std::fs::read_dir("/sys/class/virtio-ports").ok()?;
+        for entry in entries.flatten() {
+            let name_file = entry.path().join("name");
+            if let Ok(port_name) = std::fs::read_to_string(&name_file) {
+                if port_name.trim() == VIRTSERIAL_MUX_PORT_NAME {
+                    let dev_path = Path::new("/dev").join(entry.file_name());
+                    if dev_path.exists() {
+                        return Some(dev_path);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn try_connect_virtserial_mux(port: u32) -> Option<io::Result<std::fs::File>> {
+        static MUX: OnceLock<Option<Arc<GuestVirtSerialMux>>> = OnceLock::new();
+
+        // Only latch `OnceLock` once `/sys/class/virtio-ports` exposes `agent-vault.mux`
+        if MUX.get().is_none() && discover_virtserial_mux_device().is_none() {
+            return None;
+        }
+
+        let mux = MUX
+            .get_or_init(|| {
+                let dev_path = discover_virtserial_mux_device()?;
+                let dev_c = CString::new(dev_path.to_str()?).ok()?;
+                let fd = unsafe { libc::open(dev_c.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+                if fd < 0 {
+                    return None;
+                }
+                unsafe {
+                    let mut tio: libc::termios = std::mem::zeroed();
+                    if libc::tcgetattr(fd, &mut tio) == 0 {
+                        libc::cfmakeraw(&mut tio);
+                        let _ = libc::tcsetattr(fd, libc::TCSANOW, &tio);
+                    }
+                }
+
+                let writer_file = unsafe { std::fs::File::from_raw_fd(fd) };
+                let mut reader_file = writer_file.try_clone().ok()?;
+                let mux = Arc::new(GuestVirtSerialMux {
+                    writer: Mutex::new(writer_file),
+                    streams: Mutex::new(HashMap::new()),
+                    next_id: AtomicU32::new(1),
+                });
+
+                let mux_rx = Arc::clone(&mux);
+                std::thread::spawn(move || {
+                    let mut hdr = [0u8; MUX_HEADER_LEN];
+                    while reader_file.read_exact(&mut hdr).is_ok() {
+                        if hdr[0..4] != MUX_MAGIC {
+                            break;
+                        }
+                        let cmd = hdr[4];
+                        let stream_id = u32::from_be_bytes([hdr[5], hdr[6], hdr[7], hdr[8]]);
+                        let port = u32::from_be_bytes([hdr[9], hdr[10], hdr[11], hdr[12]]);
+                        let len = u32::from_be_bytes([hdr[13], hdr[14], hdr[15], hdr[16]]) as usize;
+                        if len > MUX_MAX_CHUNK {
+                            break;
+                        }
+                        let mut payload = vec![0u8; len];
+                        if len > 0 && reader_file.read_exact(&mut payload).is_err() {
+                            break;
+                        }
+
+                        match cmd {
+                            MUX_CMD_DATA => {
+                                let target = mux_rx
+                                    .streams
+                                    .lock()
+                                    .ok()
+                                    .and_then(|map| map.get(&stream_id).and_then(|f| f.try_clone().ok()));
+                                if let Some(mut stream_file) = target {
+                                    if stream_file.write_all(&payload).is_err() {
+                                        if let Ok(mut map) = mux_rx.streams.lock() {
+                                            map.remove(&stream_id);
+                                        }
+                                        let _ = mux_rx.send_frame(MUX_CMD_FIN, stream_id, port, &[]);
+                                    }
+                                } else {
+                                    let _ = mux_rx.send_frame(MUX_CMD_FIN, stream_id, port, &[]);
+                                }
+                            }
+                            MUX_CMD_FIN => {
+                                if let Ok(mut map) = mux_rx.streams.lock() {
+                                    if let Some(stream_file) = map.remove(&stream_id) {
+                                        unsafe {
+                                            let _ = libc::shutdown(stream_file.as_raw_fd(), libc::SHUT_WR);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                Some(mux)
+            })
+            .as_ref()?;
+
+        Some(mux.open_stream(port))
+    }
 
     fn connect_vsock(cid: u32, port: u32) -> io::Result<std::fs::File> {
         let mut last_err = io::Error::other("vsock connect failed");
@@ -237,8 +439,11 @@ mod linux_runtime {
             match try_connect_vsock_once(cid, port) {
                 Ok(file) => return Ok(file),
                 Err(e) => {
+                    if let Some(mux_res) = try_connect_virtserial_mux(port) {
+                        return mux_res;
+                    }
                     last_err = e;
-                    // Fast initial poll (2ms) while virtio-vsock finishes probing, then gentle cap
+                    // Fast initial poll (2ms) while virtio-vsock / hv_sock finishes probing, then gentle cap
                     if attempt < 119 {
                         let wait_ms = match attempt {
                             0..=4 => 2,
@@ -281,11 +486,15 @@ mod linux_runtime {
     }
 
     fn mount_persistent_tools_volume() -> io::Result<()> {
-        if !Path::new("/dev/vda").exists() {
+        let block_dev = if Path::new("/dev/vda").exists() {
+            "/dev/vda"
+        } else if Path::new("/dev/sda").exists() {
+            "/dev/sda"
+        } else {
             return Ok(());
-        }
+        };
         std::fs::create_dir_all("/opt/agent-tools")?;
-        let src = CString::new("/dev/vda").unwrap();
+        let src = CString::new(block_dev).unwrap();
         let target = CString::new("/opt/agent-tools").unwrap();
         let fstype = CString::new("ext4").unwrap();
 
@@ -301,9 +510,9 @@ mod linux_runtime {
         if rc == 0 {
             return Ok(());
         }
-        // First boot on a freshly `ftruncate()`'d sparse disk: format ext4 and mount
+        // First boot on a freshly allocated tools disk: format ext4 and mount
         let status = Command::new("/sbin/mkfs.ext4")
-            .args(["-F", "-q", "-L", "agent-tools", "/dev/vda"])
+            .args(["-F", "-q", "-L", "agent-tools", block_dev])
             .status();
         if status.map(|s| s.success()).unwrap_or(false) {
             unsafe {

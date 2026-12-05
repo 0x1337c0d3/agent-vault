@@ -253,7 +253,7 @@ Every guest TCP connection to `127.0.0.1:8080` is forwarded by `vault-guestd` ov
 | **macOS App (`AgentVault.app`)** | `Virtualization.framework` | `config.networkDevices = []` | `VZVirtioSocketListener` -> `dup(fd)` -> `AsyncFd` |
 | **macOS CLI (`agent-vault`)** | `Virtualization.framework` | `config.networkDevices = []` | `VZVirtioSocketListener` -> `dup(fd)` -> `AsyncFd` |
 | **Linux Desktop (`tauri` + `vault-vmm`)** | Firecracker (`/dev/kvm`) | `"network-interfaces": []` | Unix domain sockets `<uds>_5000`, `<uds>_5001`, `<uds>_5002` |
-| **Windows 11 Desktop (`tauri` + `vault-vmm`)** | Windows HCS / WHPX | `NetworkAdapters` omitted (`-net none`) | `AF_HYPERV` (`HVSocket` GUID `{port:08x}-facb-11e6-bd58-64006a7986d3`) |
+| **Windows 11 Desktop (`tauri` + `vault-vmm`)** | Windows HCS (`computecore.dll`) / QEMU WHPX fallback | `NetworkAdapters` omitted / `-net none` | `AF_HYPERV` (`HVSocket` GUID `{port:08x}-facb-11e6-bd58-64006a7986d3`) or `virtio-serial` (`agent-vault.mux`) |
 
 ---
 

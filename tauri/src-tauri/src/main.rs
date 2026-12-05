@@ -161,6 +161,14 @@ fn resolve_guest_assets(resource_dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 fn ensure_sparse_tools_disk(app_data_dir: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let vhdx = app_data_dir.join("agent-tools.vhdx");
+        if vhdx.exists() {
+            return Ok(vhdx);
+        }
+    }
+
     let disk = app_data_dir.join("agent-tools.img");
     if !disk.exists() {
         let f = std::fs::OpenOptions::new()

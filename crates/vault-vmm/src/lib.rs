@@ -94,11 +94,13 @@ pub fn detect_host_backend() -> (VmmBackendKind, Option<PathBuf>) {
 
     #[cfg(target_os = "windows")]
     {
-        let hcs_dll = PathBuf::from(r"C:\Windows\System32\computecore.dll");
-        if hcs_dll.exists() {
-            return (VmmBackendKind::WindowsHcsWhpx, Some(hcs_dll));
+        if windows_whpx::is_hcs_available() {
+            return (
+                VmmBackendKind::WindowsHcsWhpx,
+                Some(PathBuf::from(r"C:\Windows\System32\computecore.dll")),
+            );
         }
-        if let Some(qemu) = find_binary_in_path("qemu-system-x86_64.exe") {
+        if let Some(qemu) = windows_whpx::find_qemu_binary() {
             return (VmmBackendKind::WindowsQemuWhpx, Some(qemu));
         }
     }
@@ -130,6 +132,43 @@ pub fn start_vm_or_loopback(
         #[cfg(target_os = "linux")]
         if let (VmmBackendKind::LinuxFirecrackerKvm, Some(fc_bin)) = detect_host_backend() {
             return linux_kvm::launch_firecracker(&fc_bin, spec, session, on_boot_log);
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            if windows_whpx::is_hcs_available() {
+                match windows_whpx::launch_hcs(
+                    spec,
+                    Arc::clone(&session),
+                    Arc::clone(&on_boot_log),
+                ) {
+                    Ok(vm) => return Ok(vm),
+                    Err(hcs_err) => {
+                        if let Some(qemu_bin) = windows_whpx::find_qemu_binary() {
+                            on_boot_log(format!(
+                                "[vmm-windows] HCS failed ({hcs_err}); falling back to QEMU WHPX ({})\n",
+                                qemu_bin.display()
+                            ));
+                            return windows_whpx::launch_whpx_qemu(
+                                &qemu_bin,
+                                spec,
+                                session,
+                                on_boot_log,
+                            )
+                            .map_err(|qemu_err| {
+                                VmmError::HypervisorStart(format!(
+                                    "HCS failed ({hcs_err}); QEMU WHPX fallback also failed ({qemu_err})"
+                                ))
+                            });
+                        }
+                        return Err(hcs_err);
+                    }
+                }
+            }
+
+            if let Some(qemu_bin) = windows_whpx::find_qemu_binary() {
+                return windows_whpx::launch_whpx_qemu(&qemu_bin, spec, session, on_boot_log);
+            }
         }
     }
 
@@ -298,6 +337,157 @@ mod tests {
 
         let qemu_args = windows_whpx::build_whpx_qemu_args(&spec);
         assert!(qemu_args.windows(2).any(|w| w == ["-net", "none"]));
+        // `.vhdx` must not be passed as `format=raw` to QEMU
+        assert!(!qemu_args.iter().any(|a| a.contains("format=raw")));
+
+        let mux_args = windows_whpx::build_whpx_qemu_args_with_mux(&spec, Some(45123));
+        assert!(mux_args.windows(2).any(|w| w == ["-net", "none"]));
+        assert!(mux_args
+            .iter()
+            .any(|a| a.contains("host=127.0.0.1,port=45123")));
+        assert!(mux_args
+            .iter()
+            .any(|a| a.contains("virtserialport") && a.contains("agent-vault.mux")));
+    }
+
+    #[test]
+    fn windows_hcs_omits_raw_img_on_scsi_and_preserves_sockaddr_hv_abi() {
+        assert_eq!(std::mem::size_of::<windows_whpx::HvGuid>(), 16);
+        assert_eq!(std::mem::size_of::<windows_whpx::SockAddrHv>(), 36);
+
+        let parsed =
+            windows_whpx::HvGuid::parse("{90db8b89-0d35-4f79-8ce9-49ea0ac8b7cd}").unwrap();
+        assert_eq!(parsed, windows_whpx::HV_GUID_CHILDREN);
+        assert_eq!(parsed.to_string(), "90db8b89-0d35-4f79-8ce9-49ea0ac8b7cd");
+        assert_eq!(
+            windows_whpx::HvGuid::from_vsock_port(5002).to_string(),
+            "0000138a-facb-11e6-bd58-64006a7986d3"
+        );
+
+        let raw_img_spec = VmLaunchSpec {
+            workspace_root: PathBuf::from(r"C:\Users\dev\repo"),
+            kernel_path: PathBuf::from(r"C:\Program Files\AgentVault\Guest\vmlinuz"),
+            initramfs_path: PathBuf::from(r"C:\Program Files\AgentVault\Guest\initramfs.cpio.gz"),
+            tools_disk_path: Some(PathBuf::from(
+                r"C:\Users\dev\AppData\Local\AgentVault\agent-tools.img",
+            )),
+            vcpu_count: 4,
+            memory_mib: 4096,
+        };
+        let hcs_json =
+            serde_json::to_string(&windows_whpx::build_hcs_vm_document(&raw_img_spec)).unwrap();
+        assert!(!hcs_json.contains("VirtualDisk"));
+        assert!(!hcs_json.contains("NetworkAdapters"));
+
+        let qemu_args = windows_whpx::build_whpx_qemu_args_with_mux(&raw_img_spec, Some(51000));
+        assert!(qemu_args.iter().any(|a| a.contains("format=raw,if=virtio")));
+    }
+
+    #[test]
+    fn qemu_whpx_virtserial_mux_routes_control_and_9p_streams_over_single_pipe() {
+        let ws_dir = std::env::temp_dir().join(format!("vault_vmm_mux_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws_dir);
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(ws_dir.join(".env"), "OPENAI_API_KEY=sk-proj-1234567890abcdef12345678\n")
+            .unwrap();
+
+        let pty_out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let pty_out_cb = Arc::clone(&pty_out);
+
+        let session = Arc::new(
+            VaultSession::new_rust(
+                ws_dir.clone(),
+                |_ev| {},
+                move |bytes| {
+                    pty_out_cb.lock().unwrap().extend_from_slice(bytes);
+                },
+            )
+            .unwrap(),
+        );
+
+        let (mut guest_mux, host_mux) = tokio::io::duplex(256 * 1024);
+        let _mux_handle =
+            windows_whpx::spawn_virtserial_mux_bridge(host_mux, Arc::clone(&session));
+
+        let rt = session.runtime_handle();
+        rt.block_on(async {
+            // 1. Open stream_id=1 -> vsock:5002 (Control + PTY) and receive HostBootstrap CA PEM
+            let syn_ctrl =
+                windows_whpx::encode_mux_frame(windows_whpx::MUX_CMD_SYN, 1, 5002, &[]);
+            guest_mux.write_all(&syn_ctrl).await.unwrap();
+
+            let mut mux_hdr = [0u8; windows_whpx::MUX_HEADER_LEN];
+            guest_mux.read_exact(&mut mux_hdr).await.unwrap();
+            assert_eq!(&mux_hdr[0..4], &windows_whpx::MUX_MAGIC);
+            assert_eq!(mux_hdr[4], windows_whpx::MUX_CMD_DATA);
+            assert_eq!(
+                u32::from_be_bytes([mux_hdr[5], mux_hdr[6], mux_hdr[7], mux_hdr[8]]),
+                1
+            );
+            assert_eq!(
+                u32::from_be_bytes([mux_hdr[9], mux_hdr[10], mux_hdr[11], mux_hdr[12]]),
+                5002
+            );
+            let ctrl_len =
+                u32::from_be_bytes([mux_hdr[13], mux_hdr[14], mux_hdr[15], mux_hdr[16]]) as usize;
+            let mut ctrl_frame = vec![0u8; ctrl_len];
+            guest_mux.read_exact(&mut ctrl_frame).await.unwrap();
+            assert_eq!(ctrl_frame[0], 0x01); // HostBootstrap
+            let boot_str = String::from_utf8_lossy(&ctrl_frame[5..]);
+            assert!(boot_str.contains("-----BEGIN CERTIFICATE-----"));
+
+            // Send GuestReady (0x02) + PtyStdout with OSC 52 probe (0x11) on stream_id=1
+            let mut ready_wire = Vec::new();
+            write_ctrl_frame(&mut ready_wire, 0x02, b"ready")
+                .await
+                .unwrap();
+            write_ctrl_frame(&mut ready_wire, 0x11, b"\x1b]52;c;?\x07mux-ok\r\n")
+                .await
+                .unwrap();
+            let data_ctrl = windows_whpx::encode_mux_frame(
+                windows_whpx::MUX_CMD_DATA,
+                1,
+                5002,
+                &ready_wire,
+            );
+            guest_mux.write_all(&data_ctrl).await.unwrap();
+
+            // 2. Concurrently open stream_id=2 -> vsock:5000 (9P2000.L) and run Tversion handshake
+            let syn_9p = windows_whpx::encode_mux_frame(windows_whpx::MUX_CMD_SYN, 2, 5000, &[]);
+            guest_mux.write_all(&syn_9p).await.unwrap();
+
+            // 9P2000.L Tversion: size=21 (4B LE), type=100 (1B), tag=0xffff (2B LE), msize=65536 (4B LE), ver="9P2000.L" (2B len + 8B)
+            let mut tversion = Vec::new();
+            tversion.extend_from_slice(&21u32.to_le_bytes());
+            tversion.push(100u8);
+            tversion.extend_from_slice(&0xffffu16.to_le_bytes());
+            tversion.extend_from_slice(&65536u32.to_le_bytes());
+            tversion.extend_from_slice(&8u16.to_le_bytes());
+            tversion.extend_from_slice(b"9P2000.L");
+            let data_9p =
+                windows_whpx::encode_mux_frame(windows_whpx::MUX_CMD_DATA, 2, 5000, &tversion);
+            guest_mux.write_all(&data_9p).await.unwrap();
+
+            guest_mux.read_exact(&mut mux_hdr).await.unwrap();
+            assert_eq!(mux_hdr[4], windows_whpx::MUX_CMD_DATA);
+            assert_eq!(
+                u32::from_be_bytes([mux_hdr[5], mux_hdr[6], mux_hdr[7], mux_hdr[8]]),
+                2
+            );
+            let rver_len =
+                u32::from_be_bytes([mux_hdr[13], mux_hdr[14], mux_hdr[15], mux_hdr[16]]) as usize;
+            let mut rver = vec![0u8; rver_len];
+            guest_mux.read_exact(&mut rver).await.unwrap();
+            assert_eq!(rver[4], 101u8); // Rversion
+            assert_eq!(&rver[13..21], b"9P2000.L");
+
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        });
+
+        let sanitized = String::from_utf8_lossy(&pty_out.lock().unwrap()).into_owned();
+        assert_eq!(sanitized, "mux-ok\r\n");
+
+        let _ = std::fs::remove_dir_all(&ws_dir);
     }
 
     #[test]

@@ -7,12 +7,21 @@
 //! `fc.vsock_5002`). Binding those three `UnixListener`s before spawning Firecracker routes
 //! every `vsock` channel straight into `VaultSession::accept_stream` with zero root privileges!
 
-use crate::{RunningVm, VmLaunchSpec, VmmBackendKind, VmmError};
+use crate::VmLaunchSpec;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+#[cfg(unix)]
+use crate::{RunningVm, VmmBackendKind, VmmError};
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use vault_core::control::{PORT_CONTROL_PTY, PORT_FS_9P, PORT_PROXY};
+#[cfg(unix)]
 use vault_core::VaultSession;
 
 #[derive(Debug, Serialize)]
