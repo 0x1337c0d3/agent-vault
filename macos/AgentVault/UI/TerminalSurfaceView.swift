@@ -1,5 +1,5 @@
 import AppKit
-import SwiftTerm
+@preconcurrency import SwiftTerm
 import SwiftUI
 
 /// High-throughput truecolor `SwiftTerm` surface wired directly to `vsock:5002`.
@@ -50,7 +50,7 @@ struct TerminalSurfaceView: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, TerminalViewDelegate {
+    final class Coordinator: NSObject, @preconcurrency TerminalViewDelegate {
         var store: VaultSessionStore
 
         init(store: VaultSessionStore) {
