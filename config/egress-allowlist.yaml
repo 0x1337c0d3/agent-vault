@@ -1,0 +1,94 @@
+# Agent Vault — Outbound HTTPS Egress Allowlist (`vsock:5001` · TCP 443 Only)
+#
+# Built-in defaults remain compiled into `crates/vault-core/src/proxy.rs` so standalone
+# binaries work with zero external files.
+#
+# To customize allowed domains without recompiling, edit this file or place an override at:
+#   - ~/.config/agent-vault/egress.yaml                     (global user config)
+#   - ~/Library/Application Support/AgentVault/egress.yaml  (macOS app config)
+#   - <repo>/.agentvault.yaml                               (per-repository config; write-locked in VM)
+#   - $AGENT_VAULT_EGRESS_CONFIG                            (explicit path override)
+#
+# `mode`:
+#   - extend   (default) Merge `hosts` on top of the compiled-in defaults
+#   - replace  Use ONLY `hosts` listed in this file (plus dynamic .env SDK bindings)
+
+mode: extend
+
+hosts:
+  # Anthropic / Claude Code
+  - api.anthropic.com
+  - claude.ai
+  - console.anthropic.com
+  - platform.claude.com
+
+  # OpenAI / Codex CLI
+  - api.openai.com
+  - auth.openai.com
+  - platform.openai.com
+  - chatgpt.com
+  - ab.chatgpt.com
+  - codex-cloud-backend.chatgpt.com
+  - codex-portals.api.openai.com
+
+  # Google Antigravity CLI (installer, OAuth/ADC, Gemini & Enterprise endpoints)
+  - antigravity.google
+  - www.antigravity.google
+  - antigravity.google.com
+  - antigravity-cli-auto-updater-974169037036.us-central1.run.app
+  - edgedl.me.gvt1.com
+  - storage.googleapis.com
+  - accounts.google.com
+  - oauth2.googleapis.com
+  - www.googleapis.com
+  - lh3.googleusercontent.com
+  - sts.googleapis.com
+  - iamcredentials.googleapis.com
+  - generativelanguage.googleapis.com
+  - aicode.googleapis.com
+  - businessaicode.googleapis.com
+  - businessaicode.us.rep.googleapis.com
+  - businessaicode.eu.rep.googleapis.com
+  - cloudcode-pa.googleapis.com
+  - daily-cloudcode-pa.googleapis.com
+  - autopush-cloudcode-pa.googleapis.com
+  - staging-cloudcode-pa.googleapis.com
+  - cloudaicompanion.googleapis.com
+  - cloudresourcemanager.googleapis.com
+  - serviceusage.googleapis.com
+  - aiplatform.googleapis.com
+  - aiplatform.us.rep.googleapis.com
+  - aiplatform.eu.rep.googleapis.com
+  - discoveryengine.googleapis.com
+  - us-discoveryengine.googleapis.com
+  - eu-discoveryengine.googleapis.com
+
+  # OpenCode CLI & model catalog / router
+  - opencode.ai
+  - api.opencode.ai
+  - app.opencode.ai
+  - models.opencode.ai
+  - models.dev
+  - openrouter.ai
+
+  # Git & Code Hosting
+  - github.com
+  - api.github.com
+  - codeload.github.com
+  - objects.githubusercontent.com
+  - raw.githubusercontent.com
+  - uploads.github.com
+  - gitlab.com
+
+  # Package Registries
+  - registry.npmjs.org
+  - npmjs.org
+  - pypi.org
+  - files.pythonhosted.org
+  - crates.io
+  - static.crates.io
+  - index.crates.io
+  - dl-cdn.alpinelinux.org
+
+# Optional: remove specific domains from inherited defaults when `mode: extend`
+deny_hosts: []

@@ -7,8 +7,12 @@ struct WorkspaceWindowView: View {
     var body: some View {
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
-                TerminalSurfaceView(store: store)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if store.launchTarget == .mcpGuard {
+                    ideGuardWorkspacePanel
+                } else {
+                    TerminalSurfaceView(store: store)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
 
                 if store.showBottomStatusStrip {
                     bottomTelemetryStrip
@@ -27,13 +31,88 @@ struct WorkspaceWindowView: View {
                 telemetryCounterButton
             }
 
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    store.showIdeConnectorsSheet = true
+                } label: {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(VaultTheme.swapCyan)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .machinedCard(cornerRadius: 7, fill: VaultTheme.cardSurface)
+                }
+                .buttonStyle(.plain)
+                .help("Connect Claude Desktop, Cursor, VS Code, or Zed")
+
+                Button {
+                    store.showPolicyStudioSheet = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .machinedCard(cornerRadius: 7, fill: VaultTheme.cardSurface)
+                }
+                .buttonStyle(.plain)
+                .help("Open Egress & MCP Policy Studio")
+
                 emergencyKillButton
             }
         }
         .sheet(isPresented: $store.showDiagnosticsSheet) {
             bootDiagnosticsSheet
         }
+        .sheet(isPresented: $store.showIdeConnectorsSheet) {
+            IdeConnectorsSheet(store: store)
+        }
+        .sheet(isPresented: $store.showPolicyStudioSheet) {
+            PolicyStudioSheet(store: store)
+        }
+    }
+
+    private var ideGuardWorkspacePanel: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Image(systemName: "point.3.connected.trianglepath.dotted")
+                .font(.system(size: 32, weight: .medium))
+                .foregroundStyle(VaultTheme.swapCyan)
+
+            Text("Warm Zero-NIC MicroVM Active (IDE / MCP Guard Mode)")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+
+            Text("Serving `/work` + `/mcp` 9P mounts and structured `vsock:5002` exec while monitoring live swaps, MCP pins, and JIT approvals.")
+                .font(.system(size: 12))
+                .foregroundStyle(VaultTheme.mutedText)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 480)
+
+            HStack(spacing: 10) {
+                Button("Connect Claude Desktop / Cursor / Zed…") {
+                    store.showIdeConnectorsSheet = true
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(VaultTheme.sealEmerald, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                Button("Policy Studio…") {
+                    store.showPolicyStudioSheet = true
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .machinedCard(cornerRadius: 8, fill: VaultTheme.elevatedSurface)
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Unified Instrument Toolbar Items

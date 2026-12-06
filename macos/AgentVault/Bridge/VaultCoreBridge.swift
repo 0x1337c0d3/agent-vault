@@ -43,6 +43,77 @@ final class VaultCoreBridge: @unchecked Sendable {
         }
     }
 
+    static func auditLogPath() -> String? {
+        guard let ptr = vault_audit_log_path() else { return nil }
+        defer { vault_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    static func companionCliPath() -> String {
+        let fm = FileManager.default
+        if let bundled = Bundle.main.executableURL?
+            .deletingLastPathComponent()
+            .appendingPathComponent("agent-vault"),
+           fm.isExecutableFile(atPath: bundled.path)
+        {
+            return bundled.path
+        }
+        let localBin = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agent-vault")
+        if fm.isExecutableFile(atPath: localBin.path) {
+            return localBin.path
+        }
+        return "agent-vault"
+    }
+
+    static func readWorkspacePolicy(at url: URL) -> WorkspacePolicyDocument? {
+        url.path.withCString { cPath in
+            guard let ptr = vault_read_workspace_policy(cPath) else { return nil }
+            defer { vault_string_free(ptr) }
+            guard let data = String(cString: ptr).data(using: .utf8) else { return nil }
+            return try? JSONDecoder().decode(WorkspacePolicyDocument.self, from: data)
+        }
+    }
+
+    static func saveWorkspacePolicy(at url: URL, update: WorkspacePolicyUpdate) -> Bool {
+        guard let jsonData = try? JSONEncoder().encode(update),
+              let jsonStr = String(data: jsonData, encoding: .utf8)
+        else {
+            return false
+        }
+        return url.path.withCString { cRoot in
+            jsonStr.withCString { cJson in
+                vault_save_workspace_policy(cRoot, cJson)
+            }
+        }
+    }
+
+    static func buildIdeConnectors(at url: URL) -> IdeConnectorBundle? {
+        let cliPath = companionCliPath()
+        return url.path.withCString { cRoot in
+            cliPath.withCString { cCli in
+                guard let ptr = vault_build_ide_connectors(cRoot, cCli) else { return nil }
+                defer { vault_string_free(ptr) }
+                guard let data = String(cString: ptr).data(using: .utf8) else { return nil }
+                return try? JSONDecoder().decode(IdeConnectorBundle.self, from: data)
+            }
+        }
+    }
+
+    static func installIdeConnector(target: String, at url: URL) -> String? {
+        let cliPath = companionCliPath()
+        return target.withCString { cTarget in
+            url.path.withCString { cRoot in
+                cliPath.withCString { cCli in
+                    guard let ptr = vault_install_ide_connector(cTarget, cRoot, cCli) else {
+                        return nil
+                    }
+                    defer { vault_string_free(ptr) }
+                    return String(cString: ptr)
+                }
+            }
+        }
+    }
+
     // MARK: - Live Session Lifecycle
 
     init?(
@@ -170,6 +241,42 @@ final class VaultCoreBridge: @unchecked Sendable {
         defer { lock.unlock() }
         guard let session = sessionPtr else { return }
         _ = vault_session_resolve_jit(session, requestId, allowForSession)
+    }
+
+    func setInitialCommand(_ args: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let session = sessionPtr else { return }
+        if args.isEmpty {
+            _ = vault_session_set_command(session, nil, 0)
+            return
+        }
+        var nulJoined = Data()
+        for (idx, arg) in args.enumerated() {
+            if idx > 0 { nulJoined.append(0) }
+            nulJoined.append(contentsOf: arg.utf8)
+        }
+        nulJoined.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+            _ = vault_session_set_command(session, base, UInt(nulJoined.count))
+        }
+    }
+
+    func pinnedMcpTools() -> [String: [McpPinnedToolItem]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let session = sessionPtr,
+              let ptr = vault_session_pinned_mcp_tools(session)
+        else {
+            return [:]
+        }
+        defer { vault_string_free(ptr) }
+        guard let data = String(cString: ptr).data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String: [McpPinnedToolItem]].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
     }
 
     fileprivate static func dispatchEvent(ctx: UnsafeMutableRawPointer?, jsonPtr: UnsafePointer<CChar>?) {

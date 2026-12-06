@@ -8,8 +8,10 @@
 pub mod audit;
 pub mod canary;
 pub mod control;
+pub mod desktop;
 pub mod events;
 pub mod fs_9p;
+pub mod mcp;
 pub mod proxy;
 pub mod pty_filter;
 
@@ -18,6 +20,7 @@ use canary::{CanaryVault, WorkspaceManifest};
 use control::{ControlHub, EphemeralSessionCa, PORT_CONTROL_PTY, PORT_FS_9P, PORT_PROXY};
 use events::VaultEvent;
 use fs_9p::Fs9pServer;
+use mcp::{InboundMcpContext, McpEngine};
 use proxy::ProxyEngine;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
@@ -278,6 +281,7 @@ pub struct VaultSession {
     workspace_root: PathBuf,
     vault: Arc<CanaryVault>,
     session_ca: Arc<EphemeralSessionCa>,
+    mcp_engine: Arc<McpEngine>,
     control_hub: Arc<ControlHub>,
     proxy_engine: Arc<ProxyEngine>,
     fs_server: Arc<Fs9pServer>,
@@ -332,14 +336,23 @@ impl VaultSession {
             EphemeralSessionCa::generate()
                 .map_err(|e| format!("failed to create session CA: {e}"))?,
         );
-        let proxy_engine = Arc::new(ProxyEngine::new(
+        let mcp_engine = Arc::new(McpEngine::new(&workspace_root, Arc::clone(&vault)));
+        let proxy_engine = Arc::new(ProxyEngine::new_for_workspace(
+            &workspace_root,
             Arc::clone(&vault),
             Arc::clone(&session_ca),
+            Arc::clone(&mcp_engine),
         )?);
         let fs_server = Arc::new(
-            Fs9pServer::new(&workspace_root, Arc::clone(&vault))
-                .map_err(|e| format!("failed to initialize 9P workspace root: {e}"))?,
+            Fs9pServer::new_with_mcp(
+                &workspace_root,
+                Arc::clone(&vault),
+                Some(Arc::clone(&mcp_engine)),
+            )
+            .map_err(|e| format!("failed to initialize 9P workspace root: {e}"))?,
         );
+        let control_hub = Arc::new(ControlHub::new());
+        control_hub.set_mcp_engine(Arc::clone(&mcp_engine));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -359,7 +372,8 @@ impl VaultSession {
             workspace_root,
             vault,
             session_ca,
-            control_hub: Arc::new(ControlHub::new()),
+            mcp_engine,
+            control_hub,
             proxy_engine,
             fs_server,
             sink,
@@ -510,27 +524,108 @@ impl VaultSession {
         self.control_hub.set_initial_command(args);
     }
 
+    pub fn mcp_engine(&self) -> &Arc<McpEngine> {
+        &self.mcp_engine
+    }
+
     pub fn resolve_jit(&self, request_id: u64, allow_for_session: bool) -> bool {
-        let Some((env_key, target_host, entry_idx)) = self
+        if let Some((env_key, target_host, entry_idx)) = self
             .proxy_engine
             .jit_broker()
             .resolve(request_id, allow_for_session)
-        else {
-            return false;
-        };
+        {
+            if allow_for_session {
+                self.proxy_engine
+                    .approve_host_for_session(entry_idx, &target_host);
+            }
 
-        if allow_for_session {
-            self.proxy_engine
-                .approve_host_for_session(entry_idx, &target_host);
+            self.sink.emit_event(VaultEvent::JitApprovalResolved {
+                request_id,
+                env_key,
+                target_host,
+                allowed: allow_for_session,
+            });
+            return true;
         }
 
-        self.sink.emit_event(VaultEvent::JitApprovalResolved {
-            request_id,
-            env_key,
-            target_host,
-            allowed: allow_for_session,
+        if let Some((server, tool_name)) = self.mcp_engine.resolve_jit(request_id, allow_for_session)
+        {
+            self.sink.emit_event(VaultEvent::McpToolJitResolved {
+                request_id,
+                server,
+                tool_name,
+                allowed: allow_for_session,
+            });
+            return true;
+        }
+
+        false
+    }
+
+    /// Serves an inbound MCP JSON-RPC 2.0 stream (`initialize`, `tools/list`, `tools/call`)
+    /// backed by this session's `Fs9pServer` policy and warm microVM `ControlHub`.
+    pub async fn serve_mcp_async<R, W>(&self, reader: R, writer: W) -> std::io::Result<()>
+    where
+        R: tokio::io::AsyncBufRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let s_ev = self.sink.clone();
+        let ctx = InboundMcpContext {
+            workspace_root: self.workspace_root.clone(),
+            vault: Arc::clone(&self.vault),
+            fs_server: Arc::clone(&self.fs_server),
+            control_hub: Arc::clone(&self.control_hub),
+            mcp_engine: Arc::clone(&self.mcp_engine),
+            emit_event: move |ev| s_ev.emit_event(ev),
+        };
+        mcp::serve_inbound_mcp(ctx, reader, writer).await
+    }
+
+    /// Blocks on `stdin` / `stdout` serving MCP JSON-RPC 2.0 until the host GUI client closes `stdin`.
+    pub fn run_mcp_stdio(&self) -> i32 {
+        let rt = self.runtime_handle();
+        let res = rt.block_on(async {
+            let stdin = tokio::io::BufReader::new(tokio::io::stdin());
+            let stdout = tokio::io::stdout();
+            self.serve_mcp_async(stdin, stdout).await
         });
-        true
+        if res.is_ok() { 0 } else { 1 }
+    }
+
+    /// Streams bidirectional `stdin` / `stdout` to a guest command (`agent-vault exec --stdio`
+    /// or `agent-vault ssh-stdio`). When `raw_binary` is `false`, echoed real secrets in `stdout`
+    /// are scrubbed via `IngressStreamRedactor`; when `true` (SSH ciphertext), bytes pass raw.
+    pub fn run_stdio_exec(&self, command: &str, raw_binary: bool) -> i32 {
+        let rt = self.runtime_handle();
+        let vault_opt = if raw_binary {
+            None
+        } else {
+            Some(self.vault.as_ref())
+        };
+        let res = rt.block_on(async {
+            self.control_hub
+                .stream_stdio_exec(
+                    "/work",
+                    command,
+                    vault_opt,
+                    tokio::io::stdin(),
+                    tokio::io::stdout(),
+                )
+                .await
+        });
+        match res {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("agent-vault: {err}");
+                1
+            }
+        }
+    }
+
+    /// Returns a JSON snapshot of all SHA-256-pinned MCP tool schemas in this session.
+    pub fn pinned_mcp_tools_json(&self) -> String {
+        let snap = self.mcp_engine.pins().all_pinned_snapshot();
+        serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
     }
 }
 
@@ -698,7 +793,7 @@ pub unsafe extern "C" fn vault_session_set_command(
     true
 }
 
-/// Resolves an inline Just-in-Time domain approval prompt.
+/// Resolves an inline Just-in-Time domain or MCP tool approval prompt.
 ///
 /// # Safety
 /// `session` must be either null or a valid `VaultSession` pointer.
@@ -712,6 +807,173 @@ pub unsafe extern "C" fn vault_session_resolve_jit(
         return false;
     }
     (*session).resolve_jit(request_id, allow_for_session)
+}
+
+/// Runs the blocking inbound `stdio` Model Context Protocol (MCP) JSON-RPC 2.0 server
+/// (`agent-vault mcp`) until `stdin` closes, returning `0` on clean shutdown.
+///
+/// # Safety
+/// `session` must be a valid `VaultSession` pointer created by `vault_session_create`.
+#[no_mangle]
+pub unsafe extern "C" fn vault_session_run_mcp_stdio(session: *mut VaultSession) -> i32 {
+    if session.is_null() {
+        return 1;
+    }
+    (*session).run_mcp_stdio()
+}
+
+/// Streams bidirectional `stdin` / `stdout` into `command` inside `/work` over `vsock:5002`.
+///
+/// # Safety
+/// `session` and `command` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn vault_session_run_stdio_exec(
+    session: *mut VaultSession,
+    command: *const c_char,
+    raw_binary: bool,
+) -> i32 {
+    if session.is_null() || command.is_null() {
+        return 1;
+    }
+    let Ok(cmd_str) = CStr::from_ptr(command).to_str() else {
+        return 1;
+    };
+    (*session).run_stdio_exec(cmd_str, raw_binary)
+}
+
+/// Returns a newly allocated JSON snapshot of SHA-256-pinned MCP tools for `session`.
+/// Free with `vault_string_free`.
+///
+/// # Safety
+/// `session` must be either null or a valid `VaultSession` pointer.
+#[no_mangle]
+pub unsafe extern "C" fn vault_session_pinned_mcp_tools(session: *mut VaultSession) -> *mut c_char {
+    if session.is_null() {
+        return std::ptr::null_mut();
+    }
+    CString::new((*session).pinned_mcp_tools_json())
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Ensures `~/.config/agent-vault/ssh/id_ed25519` exists and returns its `.pub` line.
+/// Free with `vault_string_free`.
+#[no_mangle]
+pub extern "C" fn vault_ensure_host_ssh_pubkey() -> *mut c_char {
+    let Ok((_, pub_line)) = desktop::ensure_host_ssh_keypair_rust() else {
+        return std::ptr::null_mut();
+    };
+    CString::new(pub_line)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Reads the structured `WorkspacePolicyDocument` JSON (`.agentvault.yaml` + `.agentvault`).
+/// Free with `vault_string_free`.
+///
+/// # Safety
+/// `root_path` must be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn vault_read_workspace_policy(root_path: *const c_char) -> *mut c_char {
+    if root_path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Ok(path_str) = CStr::from_ptr(root_path).to_str() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(doc) = desktop::read_workspace_policy_rust(Path::new(path_str)) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(json) = serde_json::to_string(&doc) else {
+        return std::ptr::null_mut();
+    };
+    CString::new(json)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Saves a `WorkspacePolicyUpdate` JSON document to `.agentvault.yaml` and `.agentvault`.
+///
+/// # Safety
+/// `root_path` and `update_json` must be valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn vault_save_workspace_policy(
+    root_path: *const c_char,
+    update_json: *const c_char,
+) -> bool {
+    if root_path.is_null() || update_json.is_null() {
+        return false;
+    }
+    let (Ok(path_str), Ok(json_str)) = (
+        CStr::from_ptr(root_path).to_str(),
+        CStr::from_ptr(update_json).to_str(),
+    ) else {
+        return false;
+    };
+    let Ok(update) = serde_json::from_str::<desktop::WorkspacePolicyUpdate>(json_str) else {
+        return false;
+    };
+    desktop::save_workspace_policy_rust(Path::new(path_str), &update).is_ok()
+}
+
+/// Builds `IdeConnectorBundle` JSON snippets for Claude Desktop, Cursor, VS Code, Zed, and SSH.
+/// Free with `vault_string_free`.
+///
+/// # Safety
+/// `root_path` and `cli_bin_path` must be valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn vault_build_ide_connectors(
+    root_path: *const c_char,
+    cli_bin_path: *const c_char,
+) -> *mut c_char {
+    if root_path.is_null() || cli_bin_path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let (Ok(path_str), Ok(cli_str)) = (
+        CStr::from_ptr(root_path).to_str(),
+        CStr::from_ptr(cli_bin_path).to_str(),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let bundle = desktop::build_ide_connectors_rust(Path::new(path_str), cli_str);
+    let Ok(json) = serde_json::to_string(&bundle) else {
+        return std::ptr::null_mut();
+    };
+    CString::new(json)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Non-destructively installs an IDE connector (`"cursor_mcp"`, `"vscode_mcp"`,
+/// `"claude_desktop"`, or `"ssh_config"`), returning the written path (or null on failure).
+/// Free with `vault_string_free`.
+///
+/// # Safety
+/// `target_kind`, `root_path`, and `cli_bin_path` must be valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn vault_install_ide_connector(
+    target_kind: *const c_char,
+    root_path: *const c_char,
+    cli_bin_path: *const c_char,
+) -> *mut c_char {
+    if target_kind.is_null() || root_path.is_null() || cli_bin_path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let (Ok(target_str), Ok(path_str), Ok(cli_str)) = (
+        CStr::from_ptr(target_kind).to_str(),
+        CStr::from_ptr(root_path).to_str(),
+        CStr::from_ptr(cli_bin_path).to_str(),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(written) =
+        desktop::install_ide_connector_rust(target_str, Path::new(path_str), cli_str)
+    else {
+        return std::ptr::null_mut();
+    };
+    CString::new(written)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// Frees a heap C string returned by `vault_scan_workspace_manifest`.

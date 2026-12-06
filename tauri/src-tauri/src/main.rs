@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use vault_core::canary::WorkspaceManifest;
+use vault_core::desktop::{
+    build_ide_connectors_rust, install_ide_connector_rust, read_workspace_policy_rust,
+    save_workspace_policy_rust, IdeConnectorBundle, WorkspacePolicyDocument, WorkspacePolicyUpdate,
+};
 use vault_core::events::VaultEvent;
 use vault_core::{scan_workspace_manifest_rust, VaultSession};
 use vault_vmm::{
@@ -40,6 +44,7 @@ fn launch_sandbox(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
+    command_args: Option<Vec<String>>,
 ) -> Result<String, String> {
     // Shut down any prior session first (`Zeroize`s old secrets)
     if let Ok(mut guard) = state.active.lock() {
@@ -59,6 +64,12 @@ fn launch_sandbox(
             let _ = app_pty.emit("vault-pty-output", bytes.to_vec());
         },
     )?);
+
+    if let Some(args) = command_args {
+        if !args.is_empty() {
+            session.set_initial_command(args);
+        }
+    }
 
     let resource_dir = app
         .path()
@@ -142,6 +153,52 @@ fn emergency_kill(state: State<'_, AppState>) {
     }
 }
 
+#[tauri::command]
+fn read_workspace_policy(path: String) -> Result<WorkspacePolicyDocument, String> {
+    read_workspace_policy_rust(Path::new(&path))
+}
+
+#[tauri::command]
+fn save_workspace_policy(path: String, update: WorkspacePolicyUpdate) -> Result<(), String> {
+    save_workspace_policy_rust(Path::new(&path), &update)
+}
+
+fn resolve_companion_cli_path() -> String {
+    let bin_name = if cfg!(windows) {
+        "agent-vault.exe"
+    } else {
+        "agent-vault"
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(bin_name)))
+        .filter(|p| p.exists())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| bin_name.to_string())
+}
+
+#[tauri::command]
+fn get_ide_connectors(path: String) -> IdeConnectorBundle {
+    let cli_path = resolve_companion_cli_path();
+    build_ide_connectors_rust(Path::new(&path), &cli_path)
+}
+
+#[tauri::command]
+fn install_ide_connector(target: String, path: String) -> Result<String, String> {
+    let cli_path = resolve_companion_cli_path();
+    install_ide_connector_rust(&target, Path::new(&path), &cli_path)
+}
+
+#[tauri::command]
+fn get_pinned_mcp_tools(state: State<'_, AppState>) -> String {
+    if let Ok(guard) = state.active.lock() {
+        if let Some(ref active) = *guard {
+            return active.session.pinned_mcp_tools_json();
+        }
+    }
+    "{}".to_string()
+}
+
 fn resolve_guest_assets(resource_dir: &Path) -> (PathBuf, PathBuf) {
     let candidates = [
         resource_dir.join("Guest"),
@@ -193,6 +250,11 @@ fn main() {
             pty_resize,
             resolve_jit,
             emergency_kill,
+            read_workspace_policy,
+            save_workspace_policy,
+            get_ide_connectors,
+            install_ide_connector,
+            get_pinned_mcp_tools,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Agent Vault Tauri application");

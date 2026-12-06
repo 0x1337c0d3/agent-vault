@@ -96,9 +96,14 @@ else
         "$REPO_ROOT/macos/AgentVaultCLI/AgentVaultCLI.swift"
 fi
 
-codesign --force --sign - --entitlements "$ENTITLEMENTS" "$BIN_PATH"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+if [[ "$CODESIGN_IDENTITY" == "-" ]]; then
+    codesign --force --sign - --entitlements "$ENTITLEMENTS" "$BIN_PATH"
+else
+    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --entitlements "$ENTITLEMENTS" "$BIN_PATH"
+fi
 
-echo "==> Signed CLI binary ($PROFILE): $BIN_PATH"
+echo "==> Signed CLI binary ($PROFILE, identity='$CODESIGN_IDENTITY'): $BIN_PATH"
 if [[ "$PROFILE" == "debug" ]]; then
     echo "    Debug in LLDB: lldb \"$BIN_PATH\" -- \"$REPO_ROOT\" -- /bin/sh -c 'ls -la /work'"
 fi

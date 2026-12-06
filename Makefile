@@ -27,13 +27,17 @@ GUEST_SOURCES   := guest/build-rootfs.sh \
                    crates/vault-guestd/Cargo.toml \
                    crates/vault-guestd/src/main.rs
 
+ifeq ($(UNAME_S),Darwin)
 CLI_BIN := $(if $(filter debug,$(PROFILE)),target/cli/agent-vault-debug,target/cli/agent-vault)
+else
+CLI_BIN := target/$(if $(filter debug,$(PROFILE)),debug,release)/agent-vault
+endif
 
 .DEFAULT_GOAL := all
 
 .PHONY: all help setup bootstrap check-prereqs \
         build guest rust cli cli-debug app app-release xcode tauri tauri-dev \
-        install uninstall \
+        install uninstall setup-agents \
         test smoke-test test-vm test-all check lint clippy fmt fmt-check \
         clean clean-rust clean-guest clean-macos clean-tauri distclean
 
@@ -48,14 +52,15 @@ help:
 	@printf "  make build          Build guest image (if needed), Rust workspace, and host CLI [default]\n"
 	@printf "  make guest          Force rebuild Linux kernel + initramfs (guest/out/)\n"
 	@printf "  make rust           Build Rust workspace crates and C FFI staticlib\n"
-	@printf "  make cli            Build and codesign standalone agent-vault CLI (macOS)\n"
+	@printf "  make cli            Build standalone agent-vault CLI (macOS Virtualization.framework / Linux KVM)\n"
 	@printf "  make cli-debug      Build debug CLI with LLDB entitlements and .dSYM bundle (macOS)\n"
 	@printf "  make app            Build native SwiftUI AgentVault.app (%s) via XcodeGen + xcodebuild\n" "$(APP_CONFIG)"
 	@printf "  make app-release    Build Release AgentVault.app\n"
 	@printf "  make xcode          Regenerate macos/AgentVault.xcodeproj from macos/project.yml\n"
 	@printf "  make tauri          Build cross-platform Tauri v2 frontend and Rust desktop shell\n"
 	@printf "  make install        Build CLI and symlink into $(PREFIX)/bin\n"
-	@printf "  make uninstall      Remove CLI symlinks from $(PREFIX)/bin\n\n"
+	@printf "  make uninstall      Remove CLI symlinks from $(PREFIX)/bin\n"
+	@printf "  make setup-agents   Hook Claude Desktop, Cursor, VS Code, Windsurf, Zed, Codex & SSH (REPO=...)\n\n"
 	@printf "Test & Quality Targets:\n"
 	@printf "  make test           Run Cargo workspace unit & integration test suite\n"
 	@printf "  make smoke-test     Boot live zero-NIC VZVirtualMachine E2E smoke test (macOS arm64)\n"
@@ -174,8 +179,7 @@ cli: $(GUEST_INITRAMFS) rust
 ifeq ($(UNAME_S),Darwin)
 	./scripts/build-cli.sh "$(PROFILE)"
 else
-	@echo "error: standalone Virtualization.framework CLI is macOS-only (use 'make rust' or 'make tauri')." >&2
-	@exit 1
+	cargo build $(CARGO_PROFILE_ARG) -p vault-vmm --bin agent-vault
 endif
 
 cli-debug: $(GUEST_INITRAMFS)
@@ -194,6 +198,10 @@ install: cli
 uninstall:
 	rm -f "$(PREFIX)/bin/agent-vault" "$(PREFIX)/bin/agent-vault-debug"
 	@echo "==> Removed agent-vault symlinks from $(PREFIX)/bin"
+
+REPO ?= .
+setup-agents:
+	./scripts/setup-desktop-agents.sh -C "$(REPO)"
 
 xcode:
 	@command -v xcodegen >/dev/null 2>&1 || { echo "error: xcodegen is required (brew install xcodegen)" >&2; exit 1; }

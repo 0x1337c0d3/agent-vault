@@ -145,7 +145,7 @@ bool vault_session_set_command(struct VaultSession *session,
                                uintptr_t len);
 
 /**
- * Resolves an inline Just-in-Time domain approval prompt.
+ * Resolves an inline Just-in-Time domain or MCP tool approval prompt.
  *
  * # Safety
  * `session` must be either null or a valid `VaultSession` pointer.
@@ -153,6 +153,78 @@ bool vault_session_set_command(struct VaultSession *session,
 bool vault_session_resolve_jit(struct VaultSession *session,
                                uint64_t request_id,
                                bool allow_for_session);
+
+/**
+ * Runs the blocking inbound `stdio` Model Context Protocol (MCP) JSON-RPC 2.0 server
+ * (`agent-vault mcp`) until `stdin` closes, returning `0` on clean shutdown.
+ *
+ * # Safety
+ * `session` must be a valid `VaultSession` pointer created by `vault_session_create`.
+ */
+int32_t vault_session_run_mcp_stdio(struct VaultSession *session);
+
+/**
+ * Streams bidirectional `stdin` / `stdout` into `command` inside `/work` over `vsock:5002`.
+ *
+ * # Safety
+ * `session` and `command` must be valid non-null pointers.
+ */
+int32_t vault_session_run_stdio_exec(struct VaultSession *session,
+                                     const char *command,
+                                     bool raw_binary);
+
+/**
+ * Returns a newly allocated JSON snapshot of SHA-256-pinned MCP tools for `session`.
+ * Free with `vault_string_free`.
+ *
+ * # Safety
+ * `session` must be either null or a valid `VaultSession` pointer.
+ */
+char *vault_session_pinned_mcp_tools(struct VaultSession *session);
+
+/**
+ * Ensures `~/.config/agent-vault/ssh/id_ed25519` exists and returns its `.pub` line.
+ * Free with `vault_string_free`.
+ */
+char *vault_ensure_host_ssh_pubkey(void);
+
+/**
+ * Reads the structured `WorkspacePolicyDocument` JSON (`.agentvault.yaml` + `.agentvault`).
+ * Free with `vault_string_free`.
+ *
+ * # Safety
+ * `root_path` must be null or a valid NUL-terminated UTF-8 C string.
+ */
+char *vault_read_workspace_policy(const char *root_path);
+
+/**
+ * Saves a `WorkspacePolicyUpdate` JSON document to `.agentvault.yaml` and `.agentvault`.
+ *
+ * # Safety
+ * `root_path` and `update_json` must be valid NUL-terminated UTF-8 C strings.
+ */
+bool vault_save_workspace_policy(const char *root_path, const char *update_json);
+
+/**
+ * Builds `IdeConnectorBundle` JSON snippets for Claude Desktop, Cursor, VS Code, Zed, and SSH.
+ * Free with `vault_string_free`.
+ *
+ * # Safety
+ * `root_path` and `cli_bin_path` must be valid NUL-terminated UTF-8 C strings.
+ */
+char *vault_build_ide_connectors(const char *root_path, const char *cli_bin_path);
+
+/**
+ * Non-destructively installs an IDE connector (`"cursor_mcp"`, `"vscode_mcp"`,
+ * `"claude_desktop"`, or `"ssh_config"`), returning the written path (or null on failure).
+ * Free with `vault_string_free`.
+ *
+ * # Safety
+ * `target_kind`, `root_path`, and `cli_bin_path` must be valid NUL-terminated UTF-8 C strings.
+ */
+char *vault_install_ide_connector(const char *target_kind,
+                                  const char *root_path,
+                                  const char *cli_bin_path);
 
 /**
  * Frees a heap C string returned by `vault_scan_workspace_manifest`.

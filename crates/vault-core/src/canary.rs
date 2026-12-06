@@ -394,6 +394,14 @@ impl CanaryVault {
         if workspace_root.join(".agentvault").exists() {
             protected_git_paths.push(".agentvault".to_string());
         }
+        if workspace_root.join(".agentvault.toml").exists() {
+            protected_git_paths.push(".agentvault.toml".to_string());
+        }
+        for yaml_cfg in [".agentvault.yaml", ".agentvault.yml"] {
+            if workspace_root.join(yaml_cfg).exists() {
+                protected_git_paths.push(yaml_cfg.to_string());
+            }
+        }
 
         WorkspaceManifest {
             root_path: workspace_root.display().to_string(),
@@ -687,6 +695,7 @@ fn discover_blocked_files_inner(
 }
 
 /// Loads optional per-repo `.agentvault` secret-file lock patterns (one pattern per line; `#` comments).
+/// Lines inside `[mcp...]` TOML sections are ignored here and parsed by `mcp.rs`.
 pub fn load_agentvault_patterns(workspace_root: &Path) -> Vec<String> {
     let cfg_path = workspace_root.join(".agentvault");
     let Ok(meta) = std::fs::symlink_metadata(&cfg_path) else {
@@ -698,11 +707,23 @@ pub fn load_agentvault_patterns(workspace_root: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(&cfg_path) else {
         return Vec::new();
     };
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| l.trim_start_matches("./").replace('\\', "/"))
-        .collect()
+    let mut patterns = Vec::new();
+    let mut in_toml_section = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_toml_section = true;
+            continue;
+        }
+        if in_toml_section {
+            continue;
+        }
+        patterns.push(line.trim_start_matches("./").replace('\\', "/"));
+    }
+    patterns
 }
 
 fn is_skipped_scan_dir(dir_name: &str) -> bool {

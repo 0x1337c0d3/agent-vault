@@ -44,6 +44,7 @@ ROOT_PACKAGES = [
     "git",
     "nodejs",
     "npm",
+    "openssh",
     "python3",
     "py3-pip",
     "ripgrep",
@@ -563,6 +564,27 @@ def main() -> None:
             ("file", 0o644, b"root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/:/sbin/nologin\n"),
         )
     vfs.setdefault("etc/group", ("file", 0o644, b"root:x:0:root\nnogroup:x:65534:\n"))
+    # Ensure `sshd` privilege-separation user/group & unlocked `/etc/shadow` (`*` instead of `!`)
+    # exist for zero-NIC `sshd -i` (`agent-vault ssh-stdio`)
+    _, p_perm, p_bytes = vfs["etc/passwd"]
+    if b"sshd:" not in p_bytes:
+        vfs["etc/passwd"] = ("file", p_perm, p_bytes + b"sshd:x:22:22:sshd:/var/empty:/sbin/nologin\n")
+    _, g_perm, g_bytes = vfs["etc/group"]
+    if b"sshd:" not in g_bytes:
+        vfs["etc/group"] = ("file", g_perm, g_bytes + b"sshd:x:22:\n")
+    if "etc/shadow" in vfs:
+        _, s_perm, s_bytes = vfs["etc/shadow"]
+        s_bytes = s_bytes.replace(b"root:!:", b"root:*:")
+        if b"sshd:" not in s_bytes:
+            s_bytes += b"sshd:*:19000:0:99999:7:::\n"
+        vfs["etc/shadow"] = ("file", 0o600, s_bytes)
+    else:
+        vfs["etc/shadow"] = (
+            "file",
+            0o600,
+            b"root:*:19000:0:99999:7:::\nnobody:*:19000:0:99999:7:::\nsshd:*:19000:0:99999:7:::\n",
+        )
+    vfs["var/empty"] = ("dir", 0o755, b"")
 
     # Note: `alpine-baselayout-data` provides `/etc/profile` with a hardcoded
     # `export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"` that
@@ -673,6 +695,58 @@ def main() -> None:
     vfs["sbin/vault-guestd-bin"] = ("file", 0o755, guestd_bytes)
     vfs["sbin/vault-guestd"] = ("file", 0o755, init_script)
     vfs["init"] = ("symlink", 0o777, b"/sbin/vault-guestd")
+
+    sshd_config = (
+        "HostKey /etc/ssh/ssh_host_ed25519_key\n"
+        "LogLevel ERROR\n"
+        "PermitRootLogin prohibit-password\n"
+        "PubkeyAuthentication yes\n"
+        "PasswordAuthentication no\n"
+        "KbdInteractiveAuthentication no\n"
+        "AuthorizedKeysFile /root/.ssh/authorized_keys\n"
+        "AllowTcpForwarding yes\n"
+        "AllowAgentForwarding yes\n"
+        "X11Forwarding no\n"
+        "PrintMotd no\n"
+        "UseDNS no\n"
+        "Subsystem sftp internal-sftp\n"
+        "SetEnv HTTPS_PROXY=http://127.0.0.1:8080 HTTP_PROXY=http://127.0.0.1:8080 "
+        "https_proxy=http://127.0.0.1:8080 http_proxy=http://127.0.0.1:8080 "
+        "NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost "
+        "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt "
+        "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/agent-vault-ca.pem "
+        "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt "
+        "CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt\n"
+    ).encode("utf-8")
+    vfs["etc/ssh/sshd_config"] = ("file", 0o644, sshd_config)
+
+    sshd_inetd_helper = (
+        "#!/bin/sh\n"
+        "set -e\n"
+        "mkdir -p /var/empty /run/sshd /root/.ssh /etc/ssh\n"
+        "chown 0:0 / /root /root/.ssh /var/empty\n"
+        "chmod 755 / /root /var/empty /run/sshd\n"
+        "chmod 700 /root/.ssh\n"
+        "KEY_STORE=\"/etc/ssh\"\n"
+        "if [ -d /opt/agent-tools/root-state ]; then\n"
+        "    KEY_STORE=\"/opt/agent-tools/root-state/ssh\"\n"
+        "    mkdir -p \"$KEY_STORE\"\n"
+        "    chmod 700 \"$KEY_STORE\"\n"
+        "fi\n"
+        "if [ ! -f \"$KEY_STORE/ssh_host_ed25519_key\" ]; then\n"
+        "    /usr/bin/ssh-keygen -q -t ed25519 -N \"\" -f \"$KEY_STORE/ssh_host_ed25519_key\"\n"
+        "fi\n"
+        "if [ \"$KEY_STORE\" != \"/etc/ssh\" ]; then\n"
+        "    ln -sf \"$KEY_STORE/ssh_host_ed25519_key\" /etc/ssh/ssh_host_ed25519_key\n"
+        "    ln -sf \"$KEY_STORE/ssh_host_ed25519_key.pub\" /etc/ssh/ssh_host_ed25519_key.pub\n"
+        "fi\n"
+        "if [ -n \"${1:-}\" ]; then\n"
+        "    printf '%s\\n' \"$1\" > /root/.ssh/authorized_keys\n"
+        "    chmod 600 /root/.ssh/authorized_keys\n"
+        "fi\n"
+        "exec /usr/sbin/sshd -i -e -f /etc/ssh/sshd_config\n"
+    ).encode("utf-8")
+    vfs["usr/local/bin/agent-vault-sshd-inetd"] = ("file", 0o755, sshd_inetd_helper)
 
     # Auto-bootstrapping shims in `/usr/local/bin`:
     # Once `/opt/agent-tools/bin/<cli>` exists, `$PATH` (`/opt/agent-tools/bin:...`) hits the real binary directly!

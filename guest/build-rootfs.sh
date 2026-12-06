@@ -35,25 +35,32 @@ if ! rustup target list --installed | grep -q "^${RUST_TARGET}$"; then
 fi
 
 SYSROOT="$(rustc --print sysroot)"
-RUST_LLD="$(find "$SYSROOT" -name rust-lld | head -n 1)"
+RUST_LLD="$(find "$SYSROOT" \( -name rust-lld -o -name rust-lld.exe \) | head -n 1)"
 if [[ -z "$RUST_LLD" ]]; then
     echo "error: rust-lld not found in $SYSROOT" >&2
     exit 1
 fi
-ln -sf "$RUST_LLD" "$LINKER_DIR/ld.lld"
+if [[ "$RUST_LLD" == *.exe ]]; then
+    LLD_WRAPPER="$LINKER_DIR/ld.lld.exe"
+    cp -f "$RUST_LLD" "$LLD_WRAPPER"
+else
+    LLD_WRAPPER="$LINKER_DIR/ld.lld"
+    ln -sf "$RUST_LLD" "$LLD_WRAPPER"
+fi
 
 echo "==> Cross-compiling static ${GUEST_ARCH} vault-guestd via rust-lld..."
 if [[ "$GUEST_ARCH" == "aarch64" ]]; then
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$LINKER_DIR/ld.lld" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$LLD_WRAPPER" \
         cargo build --manifest-path "$REPO_ROOT/crates/vault-guestd/Cargo.toml" \
         --release --target "$RUST_TARGET"
 else
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="$LINKER_DIR/ld.lld" \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="$LLD_WRAPPER" \
         cargo build --manifest-path "$REPO_ROOT/crates/vault-guestd/Cargo.toml" \
         --release --target "$RUST_TARGET"
 fi
 
 GUESTD_ELF="$REPO_ROOT/target/${RUST_TARGET}/release/vault-guestd"
-python3 "$REPO_ROOT/guest/assemble_rootfs.py" "$GUESTD_ELF" "$CACHE_DIR" "$OUT_DIR" "$GUEST_ARCH"
+PYTHON_BIN="$(command -v python3 || command -v python)"
+"$PYTHON_BIN" "$REPO_ROOT/guest/assemble_rootfs.py" "$GUESTD_ELF" "$CACHE_DIR" "$OUT_DIR" "$GUEST_ARCH"
 
 ls -lh "$OUT_DIR/vmlinuz" "$OUT_DIR/initramfs.cpio.gz"

@@ -57,6 +57,11 @@ enum VaultCoreEvent: Sendable, Equatable {
     case gitWriteBlocked(relativePath: String, operation: String)
     case secretFileAccessBlocked(relativePath: String, operation: String)
     case escapeSequencesFiltered(count: UInt64)
+    case mcpToolsPinned(server: String, toolCount: Int)
+    case mcpRugPullBlocked(server: String, toolName: String, reason: String)
+    case mcpToolJitRequested(requestId: UInt64, server: String, toolName: String, argumentsPreview: String, timeoutSecs: UInt32)
+    case mcpToolJitResolved(requestId: UInt64, server: String, toolName: String, allowed: Bool)
+    case mcpToolCallAudited(direction: String, server: String, toolName: String, allowed: Bool)
     case unknown(type: String)
 }
 
@@ -82,6 +87,11 @@ extension VaultCoreEvent: Decodable {
         case relativePath = "relative_path"
         case operation
         case count
+        case server
+        case toolCount = "tool_count"
+        case toolName = "tool_name"
+        case argumentsPreview = "arguments_preview"
+        case direction
     }
 
     init(from decoder: Decoder) throws {
@@ -160,6 +170,39 @@ extension VaultCoreEvent: Decodable {
             )
         case "escape_sequences_filtered":
             self = .escapeSequencesFiltered(count: try c.decode(UInt64.self, forKey: .count))
+        case "mcp_tools_pinned":
+            self = .mcpToolsPinned(
+                server: try c.decode(String.self, forKey: .server),
+                toolCount: try c.decode(Int.self, forKey: .toolCount)
+            )
+        case "mcp_rug_pull_blocked":
+            self = .mcpRugPullBlocked(
+                server: try c.decode(String.self, forKey: .server),
+                toolName: try c.decode(String.self, forKey: .toolName),
+                reason: try c.decode(String.self, forKey: .reason)
+            )
+        case "mcp_tool_jit_requested":
+            self = .mcpToolJitRequested(
+                requestId: try c.decode(UInt64.self, forKey: .requestId),
+                server: try c.decode(String.self, forKey: .server),
+                toolName: try c.decode(String.self, forKey: .toolName),
+                argumentsPreview: try c.decode(String.self, forKey: .argumentsPreview),
+                timeoutSecs: try c.decode(UInt32.self, forKey: .timeoutSecs)
+            )
+        case "mcp_tool_jit_resolved":
+            self = .mcpToolJitResolved(
+                requestId: try c.decode(UInt64.self, forKey: .requestId),
+                server: try c.decode(String.self, forKey: .server),
+                toolName: try c.decode(String.self, forKey: .toolName),
+                allowed: try c.decode(Bool.self, forKey: .allowed)
+            )
+        case "mcp_tool_call_audited":
+            self = .mcpToolCallAudited(
+                direction: try c.decode(String.self, forKey: .direction),
+                server: try c.decode(String.self, forKey: .server),
+                toolName: try c.decode(String.self, forKey: .toolName),
+                allowed: try c.decode(Bool.self, forKey: .allowed)
+            )
         default:
             self = .unknown(type: type)
         }
@@ -208,4 +251,166 @@ struct RecentVaultBookmark: Codable, Identifiable, Equatable, Sendable {
     let path: String
     let bookmarkData: Data
     var lastOpened: Date
+}
+
+// MARK: - Desktop Control Plane Models (Agent Picker, Policy Studio & IDE Connectors)
+
+enum AgentLaunchTarget: String, CaseIterable, Identifiable, Sendable {
+    case shell = "shell"
+    case claudeCode = "claude"
+    case antigravity = "agy"
+    case codex = "codex"
+    case openCode = "opencode"
+    case mcpGuard = "mcp_guard"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .shell: return "Shell"
+        case .claudeCode: return "Claude"
+        case .antigravity: return "Antigravity"
+        case .codex: return "Codex"
+        case .openCode: return "OpenCode"
+        case .mcpGuard: return "IDE Guard"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .shell: return "terminal"
+        case .claudeCode: return "sparkles"
+        case .antigravity: return "globe"
+        case .codex: return "cpu"
+        case .openCode: return "chevron.left.forwardslash.chevron.right"
+        case .mcpGuard: return "point.3.connected.trianglepath.dotted"
+        }
+    }
+
+    var commandArgs: [String] {
+        switch self {
+        case .shell:
+            return []
+        case .claudeCode:
+            return ["if command -v claude >/dev/null 2>&1; then exec claude; else printf '\\033[33m[agent-vault]\\033[0m Claude Code is not installed on /opt/agent-tools yet.\\nRun once inside this vault: npm install -g @anthropic-ai/claude-code\\n\\n'; exec /bin/bash -l; fi"]
+        case .antigravity:
+            return ["if command -v agy >/dev/null 2>&1; then exec agy; else printf '\\033[33m[agent-vault]\\033[0m Antigravity CLI (agy) is not installed on /opt/agent-tools yet.\\n\\n'; exec /bin/bash -l; fi"]
+        case .codex:
+            return ["if command -v codex >/dev/null 2>&1; then exec codex; else printf '\\033[33m[agent-vault]\\033[0m OpenAI Codex CLI is not installed on /opt/agent-tools yet.\\nRun once inside this vault: npm install -g @openai/codex\\n\\n'; exec /bin/bash -l; fi"]
+        case .openCode:
+            return ["if command -v opencode >/dev/null 2>&1; then exec opencode; else printf '\\033[33m[agent-vault]\\033[0m OpenCode CLI is not installed on /opt/agent-tools yet.\\nRun once inside this vault: npm install -g opencode-ai\\n\\n'; exec /bin/bash -l; fi"]
+        case .mcpGuard:
+            return ["--mcp-idle"]
+        }
+    }
+}
+
+struct McpServerPolicyItem: Codable, Equatable, Identifiable, Sendable {
+    var id: String { name }
+    var name: String
+    var transport: String
+    var url: String
+    var authEnv: String
+    var command: String
+    var args: [String]
+    var passEnv: [String]
+    var allowTools: [String]
+    var jitTools: [String]
+    var denyTools: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case transport
+        case url
+        case authEnv = "auth_env"
+        case command
+        case args
+        case passEnv = "pass_env"
+        case allowTools = "allow_tools"
+        case jitTools = "jit_tools"
+        case denyTools = "deny_tools"
+    }
+}
+
+struct WorkspacePolicyDocument: Codable, Equatable, Sendable {
+    var egressMode: String
+    var builtinHosts: [String]
+    var customAllowHosts: [String]
+    var customDenyHosts: [String]
+    var blockedFilePatterns: [String]
+    var mcpServers: [McpServerPolicyItem]
+
+    enum CodingKeys: String, CodingKey {
+        case egressMode = "egress_mode"
+        case builtinHosts = "builtin_hosts"
+        case customAllowHosts = "custom_allow_hosts"
+        case customDenyHosts = "custom_deny_hosts"
+        case blockedFilePatterns = "blocked_file_patterns"
+        case mcpServers = "mcp_servers"
+    }
+}
+
+struct WorkspacePolicyUpdate: Codable, Equatable, Sendable {
+    var egressMode: String
+    var customAllowHosts: [String]
+    var customDenyHosts: [String]
+    var blockedFilePatterns: [String]
+    var mcpServers: [McpServerPolicyItem]
+
+    enum CodingKeys: String, CodingKey {
+        case egressMode = "egress_mode"
+        case customAllowHosts = "custom_allow_hosts"
+        case customDenyHosts = "custom_deny_hosts"
+        case blockedFilePatterns = "blocked_file_patterns"
+        case mcpServers = "mcp_servers"
+    }
+}
+
+struct McpPinnedToolItem: Codable, Equatable, Identifiable, Sendable {
+    var id: String { name }
+    let name: String
+    let description: String
+    let sha256Pin: String
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case description
+        case sha256Pin = "sha256_pin"
+    }
+}
+
+struct IdeConnectorBundle: Codable, Equatable, Sendable {
+    let serverKey: String
+    let cliBinaryPath: String
+    let claudeDesktopConfigPath: String
+    let claudeDesktopJson: String
+    let cursorMcpPath: String
+    let cursorMcpJson: String
+    let vscodeMcpPath: String
+    let vscodeMcpJson: String
+    let zedAcpCommand: String
+    let codexStdioCommand: String
+    let sshHostAlias: String
+    let sshConfigPath: String
+    let sshConfigEntry: String
+    let cursorRemoteSshCommand: String
+    let vscodeRemoteSshCommand: String
+
+    enum CodingKeys: String, CodingKey {
+        case serverKey = "server_key"
+        case cliBinaryPath = "cli_binary_path"
+        case claudeDesktopConfigPath = "claude_desktop_config_path"
+        case claudeDesktopJson = "claude_desktop_json"
+        case cursorMcpPath = "cursor_mcp_path"
+        case cursorMcpJson = "cursor_mcp_json"
+        case vscodeMcpPath = "vscode_mcp_path"
+        case vscodeMcpJson = "vscode_mcp_json"
+        case zedAcpCommand = "zed_acp_command"
+        case codexStdioCommand = "codex_stdio_command"
+        case sshHostAlias = "ssh_host_alias"
+        case sshConfigPath = "ssh_config_path"
+        case sshConfigEntry = "ssh_config_entry"
+        case cursorRemoteSshCommand = "cursor_remote_ssh_command"
+        case vscodeRemoteSshCommand = "vscode_remote_ssh_command"
+    }
 }

@@ -35,6 +35,13 @@ pub enum FrameType {
     PtyStdout = 0x11,
     PtyResize = 0x12,
     PtyExit = 0x13,
+    ExecRequest = 0x20,
+    ExecStdout = 0x21,
+    ExecStderr = 0x22,
+    ExecExit = 0x23,
+    ExecStdin = 0x24,
+    McpCallRequest = 0x30,
+    McpCallResponse = 0x31,
 }
 
 impl FrameType {
@@ -46,6 +53,13 @@ impl FrameType {
             0x11 => Some(Self::PtyStdout),
             0x12 => Some(Self::PtyResize),
             0x13 => Some(Self::PtyExit),
+            0x20 => Some(Self::ExecRequest),
+            0x21 => Some(Self::ExecStdout),
+            0x22 => Some(Self::ExecStderr),
+            0x23 => Some(Self::ExecExit),
+            0x24 => Some(Self::ExecStdin),
+            0x30 => Some(Self::McpCallRequest),
+            0x31 => Some(Self::McpCallResponse),
             _ => None,
         }
     }
@@ -229,10 +243,14 @@ mod linux_runtime {
     use std::ffi::CString;
     use std::net::{TcpListener, TcpStream};
     use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::os::unix::process::CommandExt;
-    use std::process::Command;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::{mpsc, Arc, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    const GUEST_MCP_SOCK_PATH: &str = "/tmp/.agent-vault-mcp.sock";
 
     const VIRTSERIAL_MUX_PORT_NAME: &str = "agent-vault.mux";
     const MUX_MAGIC: [u8; 4] = *b"AVMX";
@@ -558,6 +576,384 @@ mod linux_runtime {
         Ok(raw_fd)
     }
 
+    fn mount_mcp_9p() -> io::Result<RawFd> {
+        std::fs::create_dir_all("/mcp")?;
+        let sock = connect_vsock(HOST_CID, PORT_FS_9P)?;
+        let raw_fd = sock.into_raw_fd();
+        let opts = format!(
+            "trans=fd,rfdno={raw_fd},wfdno={raw_fd},version=9p2000.L,msize=524288,cache=none,aname=mcp"
+        );
+        let src = CString::new("mcp").unwrap();
+        let target = CString::new("/mcp").unwrap();
+        let fstype = CString::new("9p").unwrap();
+        let data = CString::new(opts).unwrap();
+
+        let rc = unsafe {
+            libc::mount(
+                src.as_ptr(),
+                target.as_ptr(),
+                fstype.as_ptr(),
+                libc::MS_RDONLY | libc::MS_NOATIME,
+                data.as_ptr() as *const libc::c_void,
+            )
+        };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            unsafe { libc::close(raw_fd) };
+            return Err(err);
+        }
+        Ok(raw_fd)
+    }
+
+    fn write_frame_locked(
+        writer: &Arc<Mutex<std::fs::File>>,
+        kind: FrameType,
+        payload: &[u8],
+    ) -> io::Result<()> {
+        let mut guard = writer
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "poisoned ctrl writer"))?;
+        write_frame(&mut *guard, kind, payload)
+    }
+
+    fn start_guest_mcp_bridge(
+        ctrl_writer: Arc<Mutex<std::fs::File>>,
+        pending_mcp: Arc<Mutex<HashMap<u64, mpsc::Sender<(u8, Vec<u8>)>>>>,
+    ) -> io::Result<()> {
+        let _ = std::fs::remove_file(GUEST_MCP_SOCK_PATH);
+        let listener = UnixListener::bind(GUEST_MCP_SOCK_PATH)?;
+        static NEXT_MCP_ID: AtomicU64 = AtomicU64::new(1);
+
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let writer_c = Arc::clone(&ctrl_writer);
+                let pending_c = Arc::clone(&pending_mcp);
+                std::thread::spawn(move || {
+                    let mut len_hdr = [0u8; 4];
+                    if stream.read_exact(&mut len_hdr).is_err() {
+                        return;
+                    }
+                    let req_len = u32::from_be_bytes(len_hdr) as usize;
+                    if req_len > MAX_FRAME_LEN - 16 {
+                        return;
+                    }
+                    let mut json_body = vec![0u8; req_len];
+                    if stream.read_exact(&mut json_body).is_err() {
+                        return;
+                    }
+
+                    let req_id = NEXT_MCP_ID.fetch_add(1, Ordering::Relaxed);
+                    let (tx, rx) = mpsc::channel::<(u8, Vec<u8>)>();
+                    if let Ok(mut map) = pending_c.lock() {
+                        map.insert(req_id, tx);
+                    }
+
+                    let mut frame_payload = Vec::with_capacity(8 + json_body.len());
+                    frame_payload.extend_from_slice(&req_id.to_be_bytes());
+                    frame_payload.extend_from_slice(&json_body);
+
+                    if write_frame_locked(&writer_c, FrameType::McpCallRequest, &frame_payload)
+                        .is_err()
+                    {
+                        if let Ok(mut map) = pending_c.lock() {
+                            map.remove(&req_id);
+                        }
+                        return;
+                    }
+
+                    let (ok_byte, resp_bytes) = rx
+                        .recv_timeout(Duration::from_secs(90))
+                        .unwrap_or_else(|_| (0u8, b"MCP call timed out".to_vec()));
+
+                    let mut reply = Vec::with_capacity(5 + resp_bytes.len());
+                    reply.push(ok_byte);
+                    reply.extend_from_slice(&(resp_bytes.len() as u32).to_be_bytes());
+                    reply.extend_from_slice(&resp_bytes);
+                    let _ = stream.write_all(&reply);
+                    let _ = stream.flush();
+                });
+            }
+        });
+        Ok(())
+    }
+
+    pub fn run_mcp_call_cli(args: &[String]) -> i32 {
+        if args.len() < 2 {
+            eprintln!("usage: vault-guestd mcp-call <server> <tool> [json_args]");
+            return 2;
+        }
+        let server = &args[0];
+        let tool = &args[1];
+        let raw_args = if args.len() >= 3 && !args[2].trim().is_empty() {
+            args[2].trim().to_string()
+        } else if unsafe { libc::isatty(0) } == 0 {
+            let mut s = String::new();
+            let _ = io::stdin().read_to_string(&mut s);
+            if s.trim().is_empty() {
+                "{}".to_string()
+            } else {
+                s.trim().to_string()
+            }
+        } else {
+            "{}".to_string()
+        };
+
+        let wire_json = format!(
+            "{{\"server\":\"{}\",\"tool\":\"{}\",\"arguments\":{}}}",
+            escape_json_str(server),
+            escape_json_str(tool),
+            raw_args
+        );
+
+        let Ok(mut stream) = UnixStream::connect(GUEST_MCP_SOCK_PATH) else {
+            eprintln!("vault-guestd: failed to connect to local MCP bridge socket");
+            return 1;
+        };
+        let bytes = wire_json.as_bytes();
+        if stream.write_all(&(bytes.len() as u32).to_be_bytes()).is_err()
+            || stream.write_all(bytes).is_err()
+            || stream.flush().is_err()
+        {
+            eprintln!("vault-guestd: failed sending MCP request");
+            return 1;
+        }
+
+        let mut hdr = [0u8; 5];
+        if stream.read_exact(&mut hdr).is_err() {
+            eprintln!("vault-guestd: EOF waiting for MCP response");
+            return 1;
+        }
+        let ok_byte = hdr[0];
+        let resp_len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+        let mut resp = vec![0u8; resp_len];
+        if resp_len > 0 && stream.read_exact(&mut resp).is_err() {
+            eprintln!("vault-guestd: truncated MCP response");
+            return 1;
+        }
+
+        if ok_byte == 1 {
+            let _ = io::stdout().write_all(&resp);
+            if !resp.ends_with(b"\n") {
+                let _ = io::stdout().write_all(b"\n");
+            }
+            0
+        } else {
+            let _ = io::stderr().write_all(&resp);
+            if !resp.ends_with(b"\n") {
+                let _ = io::stderr().write_all(b"\n");
+            }
+            1
+        }
+    }
+
+    fn spawn_structured_exec(
+        payload: Vec<u8>,
+        ctrl_writer: Arc<Mutex<std::fs::File>>,
+        exec_stdins: Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<u8>>>>>,
+    ) {
+        if payload.len() < 18 {
+            return;
+        }
+        let req_id = u64::from_be_bytes(payload[0..8].try_into().unwrap());
+        let timeout_ms = u32::from_be_bytes(payload[8..12].try_into().unwrap());
+        let cwd_len = u16::from_be_bytes(payload[12..14].try_into().unwrap()) as usize;
+        if 14 + cwd_len + 4 > payload.len() {
+            return;
+        }
+        let cwd = String::from_utf8_lossy(&payload[14..14 + cwd_len]).to_string();
+        let cmd_off = 14 + cwd_len;
+        let cmd_len =
+            u32::from_be_bytes(payload[cmd_off..cmd_off + 4].try_into().unwrap()) as usize;
+        if cmd_off + 4 + cmd_len > payload.len() {
+            return;
+        }
+        let command_str =
+            String::from_utf8_lossy(&payload[cmd_off + 4..cmd_off + 4 + cmd_len]).to_string();
+
+        let stdin_rx = if timeout_ms == 0 {
+            let (tx, rx) = mpsc::channel::<Vec<u8>>();
+            if let Ok(mut map) = exec_stdins.lock() {
+                map.insert(req_id, tx);
+            }
+            Some(rx)
+        } else {
+            None
+        };
+
+        std::thread::spawn(move || {
+
+            let shell = if Path::new("/bin/bash").exists() {
+                "/bin/bash"
+            } else {
+                "/bin/sh"
+            };
+            let effective_cwd = if Path::new(&cwd).exists() {
+                cwd.as_str()
+            } else if Path::new("/work").exists() {
+                "/work"
+            } else {
+                "/"
+            };
+
+            let mut cmd = Command::new(shell);
+            if shell.ends_with("bash") {
+                cmd.args(["-lc", &command_str]);
+            } else {
+                cmd.args(["-c", &command_str]);
+            }
+            cmd.current_dir(effective_cwd)
+                .stdin(if timeout_ms == 0 {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            for (k, v) in load_shadowed_work_dotenv() {
+                cmd.env(k, v);
+            }
+            for (k, v) in standard_guest_env() {
+                cmd.env(k, v);
+            }
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    if let Ok(mut map) = exec_stdins.lock() {
+                        map.remove(&req_id);
+                    }
+                    let msg = format!("exec spawn failed: {e}\n");
+                    let mut err_frame = Vec::with_capacity(8 + msg.len());
+                    err_frame.extend_from_slice(&req_id.to_be_bytes());
+                    err_frame.extend_from_slice(msg.as_bytes());
+                    let _ = write_frame_locked(&ctrl_writer, FrameType::ExecStderr, &err_frame);
+
+                    let mut exit_frame = [0u8; 13];
+                    exit_frame[0..8].copy_from_slice(&req_id.to_be_bytes());
+                    exit_frame[8..12].copy_from_slice(&127i32.to_be_bytes());
+                    exit_frame[12] = 0;
+                    let _ = write_frame_locked(&ctrl_writer, FrameType::ExecExit, &exit_frame);
+                    return;
+                }
+            };
+
+            if let (Some(mut child_stdin), Some(rx)) = (child.stdin.take(), stdin_rx) {
+                std::thread::spawn(move || {
+                    while let Ok(chunk) = rx.recv() {
+                        if chunk.is_empty() {
+                            break;
+                        }
+                        if child_stdin.write_all(&chunk).is_err() || child_stdin.flush().is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+
+            let pid = child.id() as libc::pid_t;
+            let mut out_pipe = child.stdout.take().unwrap();
+            let mut err_pipe = child.stderr.take().unwrap();
+
+            let w_out = Arc::clone(&ctrl_writer);
+            let t_out = std::thread::spawn(move || {
+                let mut buf = [0u8; 16 * 1024];
+                while let Ok(n) = out_pipe.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut f = Vec::with_capacity(8 + n);
+                    f.extend_from_slice(&req_id.to_be_bytes());
+                    f.extend_from_slice(&buf[..n]);
+                    if write_frame_locked(&w_out, FrameType::ExecStdout, &f).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let w_err = Arc::clone(&ctrl_writer);
+            let t_err = std::thread::spawn(move || {
+                let mut buf = [0u8; 16 * 1024];
+                while let Ok(n) = err_pipe.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut f = Vec::with_capacity(8 + n);
+                    f.extend_from_slice(&req_id.to_be_bytes());
+                    f.extend_from_slice(&buf[..n]);
+                    if write_frame_locked(&w_err, FrameType::ExecStderr, &f).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let timed_out = Arc::new(AtomicBool::new(false));
+            let done = Arc::new(AtomicBool::new(false));
+            if timeout_ms > 0 {
+                let timed_out_w = Arc::clone(&timed_out);
+                let done_w = Arc::clone(&done);
+                std::thread::spawn(move || {
+                    let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+                    while Instant::now() < deadline {
+                        if done_w.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    if !done_w.load(Ordering::Relaxed) {
+                        timed_out_w.store(true, Ordering::Relaxed);
+                        unsafe {
+                            let _ = libc::kill(-pid, libc::SIGKILL);
+                        }
+                    }
+                });
+            }
+
+            let exit_code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+            done.store(true, Ordering::Relaxed);
+            if let Ok(mut map) = exec_stdins.lock() {
+                map.remove(&req_id);
+            }
+            let _ = t_out.join();
+            let _ = t_err.join();
+
+            let mut exit_frame = [0u8; 13];
+            exit_frame[0..8].copy_from_slice(&req_id.to_be_bytes());
+            exit_frame[8..12].copy_from_slice(&exit_code.to_be_bytes());
+            exit_frame[12] = u8::from(timed_out.load(Ordering::Relaxed));
+            let _ = write_frame_locked(&ctrl_writer, FrameType::ExecExit, &exit_frame);
+        });
+    }
+
+    fn forward_exec_stdin(
+        payload: &[u8],
+        exec_stdins: &Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<u8>>>>>,
+    ) {
+        if payload.len() < 8 {
+            return;
+        }
+        let req_id = u64::from_be_bytes(payload[0..8].try_into().unwrap());
+        let chunk = &payload[8..];
+        let Ok(mut map) = exec_stdins.lock() else {
+            return;
+        };
+        if chunk.is_empty() {
+            if let Some(tx) = map.remove(&req_id) {
+                let _ = tx.send(Vec::new());
+            }
+        } else if let Some(tx) = map.get(&req_id) {
+            if tx.send(chunk.to_vec()).is_err() {
+                map.remove(&req_id);
+            }
+        }
+    }
+
     fn start_proxy_forwarder() -> io::Result<()> {
         let listener = TcpListener::bind("127.0.0.1:8080")?;
         std::thread::spawn(move || {
@@ -644,6 +1040,10 @@ mod linux_runtime {
             ".codex",
             ".config/opencode",
             ".local/share/opencode",
+            ".vscode-server",
+            ".cursor-server",
+            ".windsurf-server",
+            ".zed_server",
         ] {
             let target = persistent_home.join(rel_dir);
             let _ = std::fs::create_dir_all(&target);
@@ -664,8 +1064,16 @@ mod linux_runtime {
     }
 
     pub fn run() -> io::Result<()> {
+        std::env::set_var(
+            "PATH",
+            "/opt/agent-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        );
         let mut ctrl_read = connect_vsock(HOST_CID, PORT_CONTROL_PTY)?;
-        let mut ctrl_write = ctrl_read.try_clone()?;
+        let ctrl_writer = Arc::new(Mutex::new(ctrl_read.try_clone()?));
+        let pending_mcp: Arc<Mutex<HashMap<u64, mpsc::Sender<(u8, Vec<u8>)>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let exec_stdins: Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<u8>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
 
         // 1. Wait for HostBootstrap carrying optional command + ephemeral Root CA PEM
         let (kind, boot_bytes) = read_frame(&mut ctrl_read)?;
@@ -683,14 +1091,52 @@ mod linux_runtime {
         )?;
         let _ = std::fs::write(GUEST_GITCONFIG_PATH, render_gitconfig());
 
-        // 2. Start 127.0.0.1:8080 -> vsock:5001 proxy bridge
+        // 2. Start 127.0.0.1:8080 -> vsock:5001 proxy bridge + local `/mcp` tool call bridge
         start_proxy_forwarder()?;
+        let _ = start_guest_mcp_bridge(Arc::clone(&ctrl_writer), Arc::clone(&pending_mcp));
 
-        // 3. Mount persistent `/opt/agent-tools` sparse disk (`/dev/vda`) and `/work` 9P share
+        // 3. Mount persistent `/opt/agent-tools` sparse disk (`/dev/vda`), `/work`, and `/mcp` 9P shares
         let _ = mount_persistent_tools_volume();
         persist_claude_state_on_tools_disk();
         if let Err(err) = mount_workspace_9p() {
             eprintln!("vault-guestd: /work 9p mount failed: {err}");
+        }
+        if let Err(err) = mount_mcp_9p() {
+            eprintln!("vault-guestd: /mcp 9p mount failed: {err}");
+        }
+
+        // Headless warm-VM daemon mode (`agent-vault mcp`): service structured `ExecRequest` &
+        // `McpCallResponse` frames directly without allocating an interactive login shell PTY.
+        if exec_args.first().map(String::as_str) == Some("--mcp-idle") {
+            write_frame_locked(&ctrl_writer, FrameType::GuestReady, b"ready")?;
+            while let Ok((fkind, payload)) = read_frame(&mut ctrl_read) {
+                match fkind {
+                    FrameType::ExecRequest => {
+                        spawn_structured_exec(
+                            payload,
+                            Arc::clone(&ctrl_writer),
+                            Arc::clone(&exec_stdins),
+                        );
+                    }
+                    FrameType::ExecStdin => {
+                        forward_exec_stdin(&payload, &exec_stdins);
+                    }
+                    FrameType::McpCallResponse if payload.len() >= 9 => {
+                        let req_id = u64::from_be_bytes(payload[0..8].try_into().unwrap());
+                        let ok_byte = payload[8];
+                        let body = payload[9..].to_vec();
+                        if let Ok(mut map) = pending_mcp.lock() {
+                            if let Some(tx) = map.remove(&req_id) {
+                                let _ = tx.send((ok_byte, body));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            drop(ctrl_writer);
+            shutdown_guest_if_pid1();
+            return Ok(());
         }
 
         // 4. Open PTY and launch interactive shell in /work
@@ -768,35 +1214,37 @@ mod linux_runtime {
                 }
                 let prog = exec_args.first().map(String::as_str).unwrap_or(shell);
                 let msg = format!("agent-vault: {prog}: {err}\r\n");
-                let _ = write_frame(&mut ctrl_write, FrameType::GuestReady, b"ready");
-                let _ = write_frame(&mut ctrl_write, FrameType::PtyStdout, msg.as_bytes());
-                let _ = write_frame(&mut ctrl_write, FrameType::PtyExit, &127i32.to_be_bytes());
-                drop(ctrl_write);
+                let _ = write_frame_locked(&ctrl_writer, FrameType::GuestReady, b"ready");
+                let _ = write_frame_locked(&ctrl_writer, FrameType::PtyStdout, msg.as_bytes());
+                let _ =
+                    write_frame_locked(&ctrl_writer, FrameType::PtyExit, &127i32.to_be_bytes());
+                drop(ctrl_writer);
                 shutdown_guest_if_pid1();
                 return Ok(());
             }
         };
         unsafe { libc::close(slave_fd) };
 
-        write_frame(&mut ctrl_write, FrameType::GuestReady, b"ready")?;
+        write_frame_locked(&ctrl_writer, FrameType::GuestReady, b"ready")?;
 
         let mut pty_reader = unsafe { std::fs::File::from_raw_fd(master_fd) };
         let mut pty_writer = pty_reader.try_clone()?;
 
-        let mut ctrl_write_out = ctrl_write.try_clone()?;
+        let ctrl_write_out = Arc::clone(&ctrl_writer);
         let out_thread = std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
             while let Ok(n) = pty_reader.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
-                if write_frame(&mut ctrl_write_out, FrameType::PtyStdout, &buf[..n]).is_err() {
+                if write_frame_locked(&ctrl_write_out, FrameType::PtyStdout, &buf[..n]).is_err() {
                     break;
                 }
             }
         });
 
         let raw_master = pty_writer.try_clone()?.into_raw_fd();
+        let ctrl_write_in = Arc::clone(&ctrl_writer);
         std::thread::spawn(move || {
             while let Ok((fkind, payload)) = read_frame(&mut ctrl_read) {
                 match fkind {
@@ -810,6 +1258,26 @@ mod linux_runtime {
                             set_pty_winsize(raw_master, cols, rows);
                         }
                     }
+                    FrameType::ExecRequest => {
+                        spawn_structured_exec(
+                            payload,
+                            Arc::clone(&ctrl_write_in),
+                            Arc::clone(&exec_stdins),
+                        );
+                    }
+                    FrameType::ExecStdin => {
+                        forward_exec_stdin(&payload, &exec_stdins);
+                    }
+                    FrameType::McpCallResponse if payload.len() >= 9 => {
+                        let req_id = u64::from_be_bytes(payload[0..8].try_into().unwrap());
+                        let ok_byte = payload[8];
+                        let body = payload[9..].to_vec();
+                        if let Ok(mut map) = pending_mcp.lock() {
+                            if let Some(tx) = map.remove(&req_id) {
+                                let _ = tx.send((ok_byte, body));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -818,8 +1286,8 @@ mod linux_runtime {
         let status = child.wait()?;
         let _ = out_thread.join();
         let code = status.code().unwrap_or(0);
-        let _ = write_frame(&mut ctrl_write, FrameType::PtyExit, &code.to_be_bytes());
-        drop(ctrl_write);
+        let _ = write_frame_locked(&ctrl_writer, FrameType::PtyExit, &code.to_be_bytes());
+        drop(ctrl_writer);
 
         shutdown_guest_if_pid1();
         Ok(())
@@ -839,7 +1307,38 @@ mod linux_runtime {
     }
 }
 
+fn escape_json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("mcp-call") {
+        #[cfg(target_os = "linux")]
+        {
+            std::process::exit(linux_runtime::run_mcp_call_cli(&args[2..]));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = escape_json_str("unused");
+            eprintln!("vault-guestd mcp-call runs inside the Linux guest VM.");
+            std::process::exit(1);
+        }
+    }
+
+    let _ = escape_json_str;
+
     #[cfg(target_os = "linux")]
     {
         if let Err(err) = linux_runtime::run() {

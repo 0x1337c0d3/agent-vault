@@ -194,6 +194,8 @@ let script = [
     "ls -la /work",
     "node -v && git --version && rg --version | head -n 1",
     "cat /work/.env",
+    "cat /mcp/index.json",
+    "sh -c 'echo pwn > /mcp/pwn' 2>&1 || echo MCP_RO_OK",
     "sh -c 'echo pwn > /work/.git/hooks/post-checkout' 2>&1 || echo HOOK_BLOCKED_OK",
     "curl -sS -o /dev/null -w 'EXAMPLE_STATUS=%{http_code}\\n' https://example.com 2>&1 || echo CURL_BLOCKED_OK",
     "echo SMOKE_ALL_DONE",
@@ -224,6 +226,9 @@ guard out.contains("GUEST_PATH=/opt/agent-tools/bin:") && out.contains("GUEST_HO
 }
 guard out.contains("OPENAI_API_KEY=sk-proj-CNRY") && !out.contains("LIVE_VM_REAL_SECRET") else {
     fputs("FAIL: .env canary shadowing failed inside Linux 9p mount!\n", stderr); exit(1)
+}
+guard out.contains("agent-vault.mcpfs/v1") && out.contains("MCP_RO_OK") else {
+    fputs("FAIL: virtual /mcp 9P mount or read-only protection failed inside Linux VM!\n", stderr); exit(1)
 }
 guard out.contains("HOOK_BLOCKED_OK") && !FileManager.default.fileExists(atPath: tempWork.appendingPathComponent(".git/hooks/post-checkout").path) else {
     fputs("FAIL: .git/hooks write was not blocked!\n", stderr); exit(1)

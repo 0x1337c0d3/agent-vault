@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		016C7963B799702A0090C105 /* TerminalSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84339C388823A698C9FCA46 /* TerminalSurfaceView.swift */; };
+		11BA2E23407E175187BFE54D /* DesktopControlSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA54D19C13E358C6A8EFA556 /* DesktopControlSheets.swift */; };
 		15B3FBC6972B2D053C07C2A1 /* AgentVaultCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F35A39B0D8C433CA16C6AE01 /* AgentVaultCLI.swift */; };
 		1763115ABF7CD40766B201F0 /* VaultSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B8A09670F86550DDE58CFED /* VaultSessionStore.swift */; };
 		1A5BC3C91416AB34AB5500CA /* WorkspaceWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FD4CFE7A68604AB2AEF6F2D /* WorkspaceWindowView.swift */; };
@@ -37,6 +38,7 @@
 		0A0EAD234E4951353C395FA1 /* proxy.rs */ = {isa = PBXFileReference; path = proxy.rs; sourceTree = "<group>"; };
 		0E7A7770329E6E76B66074FF /* JitApprovalBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JitApprovalBanner.swift; sourceTree = "<group>"; };
 		111271591DC114441DF74A05 /* SandboxVMController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SandboxVMController.swift; sourceTree = "<group>"; };
+		12CDACA1ADE5AB6C8FE8B2D1 /* desktop.rs */ = {isa = PBXFileReference; path = desktop.rs; sourceTree = "<group>"; };
 		1B8A09670F86550DDE58CFED /* VaultSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultSessionStore.swift; sourceTree = "<group>"; };
 		1DF11ACB38D3FEF41C193465 /* VaultTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultTheme.swift; sourceTree = "<group>"; };
 		22DC7AF878B3C8C4B59B0512 /* SparseDiskManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SparseDiskManager.swift; sourceTree = "<group>"; };
@@ -55,8 +57,10 @@
 		B01E0569AA3A38AC85FD468A /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
 		BA045863780517F3F29385EB /* BridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BridgingHeader.h; sourceTree = "<group>"; };
 		BC5324D4AE1D7AC0A8F13E80 /* VsockConnectionTable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VsockConnectionTable.swift; sourceTree = "<group>"; };
+		CA54D19C13E358C6A8EFA556 /* DesktopControlSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopControlSheets.swift; sourceTree = "<group>"; };
 		D34BB29AF84B03A84ED3FD64 /* RootContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootContentView.swift; sourceTree = "<group>"; };
 		D84339C388823A698C9FCA46 /* TerminalSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurfaceView.swift; sourceTree = "<group>"; };
+		E08B2CBC7C06F325AB658F63 /* mcp.rs */ = {isa = PBXFileReference; path = mcp.rs; sourceTree = "<group>"; };
 		E8AED26C830322A86CD164ED /* AgentVault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AgentVault.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		EBAC409C605EDB6A0D8639B3 /* audit.rs */ = {isa = PBXFileReference; path = audit.rs; sourceTree = "<group>"; };
 		ED11DC5569F9B9F6B6F979F4 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
@@ -163,6 +167,7 @@
 		E918906E4695CD4A41AFB3EC /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				CA54D19C13E358C6A8EFA556 /* DesktopControlSheets.swift */,
 				78E04D2AD8B3C39CBC7E40B8 /* DropChamberView.swift */,
 				0E7A7770329E6E76B66074FF /* JitApprovalBanner.swift */,
 				D34BB29AF84B03A84ED3FD64 /* RootContentView.swift */,
@@ -179,9 +184,11 @@
 				EBAC409C605EDB6A0D8639B3 /* audit.rs */,
 				48FAB8E06E63A37F41A00447 /* canary.rs */,
 				04780E87790515EB3BBAC9F3 /* control.rs */,
+				12CDACA1ADE5AB6C8FE8B2D1 /* desktop.rs */,
 				350E55EF1723531F23C17C02 /* events.rs */,
 				5C4472A69B3218E58EC69268 /* fs_9p.rs */,
 				3763E22E9E84F592B2A4B680 /* lib.rs */,
+				E08B2CBC7C06F325AB658F63 /* mcp.rs */,
 				0A0EAD234E4951353C395FA1 /* proxy.rs */,
 				07B8A0226E5174BEE2FC1F3A /* pty_filter.rs */,
 			);
@@ -299,7 +306,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "GUEST_SRC=\"${SRCROOT}/../guest/out\"\nGUEST_DST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Guest\"\nif [ -f \"${GUEST_SRC}/vmlinuz\" ] && [ -f \"${GUEST_SRC}/initramfs.cpio.gz\" ]; then\n  mkdir -p \"${GUEST_DST}\"\n  cp -f \"${GUEST_SRC}/vmlinuz\" \"${GUEST_DST}/vmlinuz\"\n  cp -f \"${GUEST_SRC}/initramfs.cpio.gz\" \"${GUEST_DST}/initramfs.cpio.gz\"\nfi\nCLI_SRC=\"${SRCROOT}/../target/cli/agent-vault\"\nif [ -f \"${CLI_SRC}\" ]; then\n  cp -f \"${CLI_SRC}\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  codesign --force --sign - --entitlements \"${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\nfi\n";
+			shellScript = "GUEST_SRC=\"${SRCROOT}/../guest/out\"\nGUEST_DST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Guest\"\nif [ -f \"${GUEST_SRC}/vmlinuz\" ] && [ -f \"${GUEST_SRC}/initramfs.cpio.gz\" ]; then\n  mkdir -p \"${GUEST_DST}\"\n  cp -f \"${GUEST_SRC}/vmlinuz\" \"${GUEST_DST}/vmlinuz\"\n  cp -f \"${GUEST_SRC}/initramfs.cpio.gz\" \"${GUEST_DST}/initramfs.cpio.gz\"\nfi\nEGRESS_YAML=\"${SRCROOT}/../config/egress-allowlist.yaml\"\nif [ -f \"${EGRESS_YAML}\" ]; then\n  mkdir -p \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n  cp -f \"${EGRESS_YAML}\" \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/egress-allowlist.yaml\"\nfi\nCLI_SRC=\"${SRCROOT}/../target/cli/agent-vault\"\nif [ -f \"${CLI_SRC}\" ]; then\n  cp -f \"${CLI_SRC}\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  SIGN_ID=\"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\n  if [ \"${SIGN_ID}\" = \"-\" ]; then\n    codesign --force --sign - --entitlements \"${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  else\n    codesign --force --options runtime --timestamp --sign \"${SIGN_ID}\" --entitlements \"${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  fi\nfi\n";
 		};
 		098622CC2A53DAF735DF3748 /* Build Rust vault-core staticlib */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -355,6 +362,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				7D91890738D6EB661B49B990 /* AgentVaultApp.swift in Sources */,
+				11BA2E23407E175187BFE54D /* DesktopControlSheets.swift in Sources */,
 				5C5D80AFCAF3410C419611E0 /* DropChamberView.swift in Sources */,
 				B231F8EEC7F9AC60DF3444B1 /* JitApprovalBanner.swift in Sources */,
 				EB0C07273D66B8B73FFC0C70 /* RootContentView.swift in Sources */,

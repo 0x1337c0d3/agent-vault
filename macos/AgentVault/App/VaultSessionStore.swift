@@ -36,6 +36,20 @@ final class VaultSessionStore {
     var showBottomStatusStrip: Bool = true
     var showWireInspector: Bool = false
     var showDiagnosticsSheet: Bool = false
+    var showIdeConnectorsSheet: Bool = false
+    var showPolicyStudioSheet: Bool = false
+    var launchTarget: AgentLaunchTarget = .shell
+
+    private(set) var policyDocument: WorkspacePolicyDocument?
+    private(set) var ideConnectors: IdeConnectorBundle?
+    private(set) var pinnedMcpTools: [String: [McpPinnedToolItem]] = [:]
+
+    // External CLI / Claude Desktop MCP Telemetry (Menu-Bar Guard)
+    private(set) var externalSwapCount: Int = 0
+    private(set) var externalBlockedCount: Int = 0
+    private(set) var externalStatusSummary: String = "No external CLI/MCP activity yet"
+    private var auditTailOffset: UInt64 = 0
+    private var auditTailTimer: Timer?
 
     // MARK: - Private Runtime Handles
 
@@ -51,6 +65,7 @@ final class VaultSessionStore {
     init() {
         loadRecentVaults()
         refreshGuestAssets()
+        startExternalAuditTailer()
     }
 
     func refreshGuestAssets() {
@@ -92,9 +107,12 @@ final class VaultSessionStore {
 
         if let scanned = VaultCoreBridge.scanWorkspaceManifest(at: url) {
             manifest = scanned
+            reloadPolicyAndConnectors()
         } else {
             errorMessage = "Could not scan \(url.lastPathComponent). Check folder permissions."
             manifest = nil
+            policyDocument = nil
+            ideConnectors = nil
         }
 
         if saveBookmark {
@@ -123,8 +141,32 @@ final class VaultSessionStore {
         guard phase == .dropChamber else { return }
         selectedWorkspaceURL = nil
         manifest = nil
+        policyDocument = nil
+        ideConnectors = nil
         errorMessage = nil
         releaseSecurityScopeIfNeeded()
+    }
+
+    func reloadPolicyAndConnectors() {
+        guard let url = selectedWorkspaceURL else { return }
+        policyDocument = VaultCoreBridge.readWorkspacePolicy(at: url)
+        ideConnectors = VaultCoreBridge.buildIdeConnectors(at: url)
+        pinnedMcpTools = bridge?.pinnedMcpTools() ?? [:]
+    }
+
+    func saveWorkspacePolicy(_ update: WorkspacePolicyUpdate) -> Bool {
+        guard let url = selectedWorkspaceURL else { return false }
+        let ok = VaultCoreBridge.saveWorkspacePolicy(at: url, update: update)
+        if ok {
+            manifest = VaultCoreBridge.scanWorkspaceManifest(at: url)
+            reloadPolicyAndConnectors()
+        }
+        return ok
+    }
+
+    func installIdeConnector(target: String) -> String? {
+        guard let url = selectedWorkspaceURL else { return nil }
+        return VaultCoreBridge.installIdeConnector(target: target, at: url)
     }
 
     // MARK: - Launching & Stopping the Sandbox
@@ -156,6 +198,7 @@ final class VaultSessionStore {
             errorMessage = "Failed to initialize Rust vault-core session."
             return
         }
+        createdBridge.setInitialCommand(launchTarget.commandArgs)
         self.bridge = createdBridge
 
         let controller = SandboxVMController(
@@ -464,6 +507,74 @@ final class VaultSessionStore {
                 severity: .warning
             )
 
+        case let .mcpToolsPinned(server, toolCount):
+            pinnedMcpTools = bridge?.pinnedMcpTools() ?? pinnedMcpTools
+            lastStatusLine = "Pinned \(toolCount) MCP tool schema(s) for \(server)"
+            appendWireLog(
+                category: "MCP",
+                summary: "Pinned \(toolCount) tool schema(s) for \(server)",
+                detail: "SHA-256 definitions locked against mid-session rug-pulls",
+                severity: .nominal
+            )
+
+        case let .mcpRugPullBlocked(server, toolName, reason):
+            blockedCount += 1
+            NSSound.beep()
+            activeExfilAlert = ExfiltrationAlertItem(
+                timestamp: Date(),
+                envKey: "MCP:\(toolName)",
+                targetHost: server,
+                encoding: "jsonrpc",
+                reason: reason
+            )
+            lastStatusLine = "▲ MCP RUG-PULL BLOCKED: \(server).\(toolName)"
+            appendWireLog(
+                category: "MCP-KILL",
+                summary: "Blocked mutated MCP tool \(server).\(toolName)",
+                detail: reason,
+                severity: .blocked
+            )
+
+        case let .mcpToolJitRequested(requestId, server, toolName, argumentsPreview, timeoutSecs):
+            let expires = Date().addingTimeInterval(TimeInterval(timeoutSecs))
+            pendingJitPrompts.append(
+                JitPromptItem(
+                    requestId: requestId,
+                    envKey: "MCP · \(server).\(toolName)",
+                    targetHost: argumentsPreview,
+                    expiresAt: expires
+                )
+            )
+            lastStatusLine = "Awaiting MCP tool approval: \(server).\(toolName)"
+            appendWireLog(
+                category: "MCP-JIT",
+                summary: "Paused \(server).\(toolName)",
+                detail: argumentsPreview,
+                severity: .warning
+            )
+
+        case let .mcpToolJitResolved(_, server, toolName, allowed):
+            lastStatusLine = allowed
+                ? "Approved MCP tool \(server).\(toolName) for session"
+                : "Blocked MCP tool \(server).\(toolName)"
+            appendWireLog(
+                category: "MCP-JIT",
+                summary: "\(allowed ? "Approved" : "Blocked") \(server).\(toolName)",
+                detail: allowed ? "Authorized for current VM session" : "Tool call rejected",
+                severity: allowed ? .swap : .blocked
+            )
+
+        case let .mcpToolCallAudited(direction, server, toolName, allowed):
+            if !allowed {
+                blockedCount += 1
+            }
+            appendWireLog(
+                category: "MCP",
+                summary: "\(allowed ? "Allowed" : "Denied") \(server).\(toolName)",
+                detail: "direction=\(direction)",
+                severity: allowed ? .nominal : .blocked
+            )
+
         case .unknown:
             break
         }
@@ -547,6 +658,72 @@ final class VaultSessionStore {
         if let scoped = activeSecurityScopedURL {
             scoped.stopAccessingSecurityScopedResource()
             activeSecurityScopedURL = nil
+        }
+    }
+
+    // MARK: - Background `audit.jsonl` Tailer for Menu-Bar Guard
+
+    private func startExternalAuditTailer() {
+        guard let path = VaultCoreBridge.auditLogPath() else { return }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+           let size = attrs[.size] as? NSNumber
+        {
+            auditTailOffset = size.uint64Value
+        }
+
+        auditTailTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pollExternalAuditLog()
+            }
+        }
+    }
+
+    private func pollExternalAuditLog() {
+        guard let path = VaultCoreBridge.auditLogPath(),
+              let fh = FileHandle(forReadingAtPath: path)
+        else {
+            return
+        }
+        defer { try? fh.close() }
+
+        let endOffset = (try? fh.seekToEnd()) ?? 0
+        if endOffset < auditTailOffset {
+            auditTailOffset = 0
+        }
+        guard endOffset > auditTailOffset else { return }
+        try? fh.seek(toOffset: auditTailOffset)
+        guard let chunk = try? fh.readToEnd(), !chunk.isEmpty else { return }
+        auditTailOffset = endOffset
+
+        let myPid = Int(ProcessInfo.processInfo.processIdentifier)
+        let text = String(decoding: chunk, as: UTF8.self)
+        for line in text.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let pid = (obj["pid"] as? NSNumber)?.intValue,
+                  pid != myPid,
+                  let ev = obj["event"] as? [String: Any],
+                  let evType = ev["type"] as? String
+            else {
+                continue
+            }
+            let repo = URL(fileURLWithPath: (obj["workspace"] as? String) ?? "repo").lastPathComponent
+            switch evType {
+            case "secret_swapped":
+                externalSwapCount += 1
+                let key = (ev["env_key"] as? String) ?? "KEY"
+                let host = (ev["target_host"] as? String) ?? "host"
+                externalStatusSummary = "[\(repo)] ✓ Swapped \(key) → \(host)"
+            case "exfiltration_blocked", "mcp_rug_pull_blocked", "git_write_blocked", "secret_file_access_blocked", "proxy_connect_denied":
+                externalBlockedCount += 1
+                externalStatusSummary = "[\(repo)] ▲ Blocked \(evType.replacingOccurrences(of: "_", with: " "))"
+            case "mcp_tool_call_audited":
+                let srv = (ev["server"] as? String) ?? "mcp"
+                let tool = (ev["tool_name"] as? String) ?? "tool"
+                externalStatusSummary = "[\(repo)] MCP \(srv).\(tool)"
+            default:
+                break
+            }
         }
     }
 }

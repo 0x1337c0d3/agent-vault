@@ -87,6 +87,9 @@ struct CLIOptions {
     var quiet: Bool = false
     var verboseBoot: Bool = false
     var statusOnly: Bool = false
+    var mcpMode: Bool = false
+    var stdioExecMode: Bool = false
+    var sshStdioMode: Bool = false
     var logsMode: Bool = false
     var logsFollow: Bool = false
     var logsJson: Bool = false
@@ -102,15 +105,21 @@ private func printHelp() {
 
     \u{001B}[1mUSAGE:\u{001B}[0m
       agent-vault [options] [--] [command [args...]]
+      agent-vault mcp [-C <dir>]
+      agent-vault exec [--stdio] [-C <dir>] [--] <command> [args...]
+      agent-vault ssh-stdio [-C <dir>]
       agent-vault status [-C <dir>]
       agent-vault logs [-f] [-n <lines>] [--here | -C <dir>] [--json] [--path]
 
     \u{001B}[1mEXAMPLES:\u{001B}[0m
-      agent-vault                       Boot interactive sandbox shell at /work ($PWD)
-      agent-vault claude                Run Claude Code inside /work (auto-installs on first run)
-      agent-vault -C ~/dev/app claude   Mount ~/dev/app at /work and launch Claude Code
-      agent-vault status                Inspect shadowed .env canaries & shields without booting
-      agent-vault logs -f               Live-tail sanitized security audit events in Ghostty
+      agent-vault                                 Boot interactive sandbox shell at /work ($PWD)
+      agent-vault claude                          Run Claude Code inside /work (auto-installs on first run)
+      agent-vault -C ~/dev/app claude             Mount ~/dev/app at /work and launch Claude Code
+      agent-vault mcp -C ~/dev/app                Serve stdio MCP server backed by warm zero-NIC microVM
+      agent-vault exec --stdio -- claude -p ...   Pipe raw stdin/stdout JSON-RPC (Zed ACP / Codex App Server)
+      agent-vault ssh-stdio -C ~/dev/app          Zero-NIC SSH ProxyCommand for Cursor / VS Code / Zed Remote-SSH
+      agent-vault status                          Inspect shadowed .env canaries & shields without booting
+      agent-vault logs -f                         Live-tail sanitized security audit events in Ghostty
 
     \u{001B}[1mOPTIONS:\u{001B}[0m
       -C, --dir <path>      Repository directory to mount or filter logs by (default: $PWD)
@@ -133,6 +142,104 @@ private func parseCLIArguments() -> CLIOptions {
     var opts = CLIOptions(workspaceDir: cwd)
 
     let rawArgs = Array(CommandLine.arguments.dropFirst())
+    if rawArgs.first == "mcp" {
+        opts.mcpMode = true
+        opts.quiet = true
+        var idx = 1
+        while idx < rawArgs.count {
+            let arg = rawArgs[idx]
+            switch arg {
+            case "-h", "--help":
+                printHelp()
+                exit(0)
+            case "-v", "--verbose-boot":
+                opts.verboseBoot = true
+                idx += 1
+            case "-C", "--dir":
+                guard idx + 1 < rawArgs.count else {
+                    fputs("error: \(arg) requires a directory path\n", stderr)
+                    exit(2)
+                }
+                let expanded = (rawArgs[idx + 1] as NSString).expandingTildeInPath
+                opts.workspaceDir = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+                opts.hasExplicitDir = true
+                idx += 2
+            default:
+                fputs("error: unknown `agent-vault mcp` flag: \(arg)\n", stderr)
+                exit(2)
+            }
+        }
+        return opts
+    }
+
+    if rawArgs.first == "ssh-stdio" {
+        opts.sshStdioMode = true
+        opts.quiet = true
+        var idx = 1
+        while idx < rawArgs.count {
+            let arg = rawArgs[idx]
+            switch arg {
+            case "-h", "--help":
+                printHelp()
+                exit(0)
+            case "-v", "--verbose-boot":
+                opts.verboseBoot = true
+                idx += 1
+            case "-C", "--dir":
+                guard idx + 1 < rawArgs.count else {
+                    fputs("error: \(arg) requires a directory path\n", stderr)
+                    exit(2)
+                }
+                let expanded = (rawArgs[idx + 1] as NSString).expandingTildeInPath
+                opts.workspaceDir = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+                opts.hasExplicitDir = true
+                idx += 2
+            default:
+                fputs("error: unknown `agent-vault ssh-stdio` flag: \(arg)\n", stderr)
+                exit(2)
+            }
+        }
+        return opts
+    }
+
+    if rawArgs.first == "exec" {
+        opts.stdioExecMode = true
+        opts.quiet = true
+        var idx = 1
+        while idx < rawArgs.count {
+            let arg = rawArgs[idx]
+            if arg == "--" {
+                opts.commandArgs.append(contentsOf: rawArgs[(idx + 1)...])
+                break
+            } else if arg == "-h" || arg == "--help" {
+                printHelp()
+                exit(0)
+            } else if arg == "--stdio" || arg == "-q" || arg == "--quiet" {
+                idx += 1
+            } else if arg == "-v" || arg == "--verbose-boot" {
+                opts.verboseBoot = true
+                idx += 1
+            } else if arg == "-C" || arg == "--dir" {
+                guard idx + 1 < rawArgs.count else {
+                    fputs("error: \(arg) requires a directory path\n", stderr)
+                    exit(2)
+                }
+                let expanded = (rawArgs[idx + 1] as NSString).expandingTildeInPath
+                opts.workspaceDir = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+                opts.hasExplicitDir = true
+                idx += 2
+            } else {
+                opts.commandArgs.append(contentsOf: rawArgs[idx...])
+                break
+            }
+        }
+        if opts.commandArgs.isEmpty {
+            fputs("error: `agent-vault exec` requires a command to run inside /work\n", stderr)
+            exit(2)
+        }
+        return opts
+    }
+
     if rawArgs.first == "logs" {
         opts.logsMode = true
         var idx = 1
@@ -340,6 +447,35 @@ private func formatAuditLinePretty(_ line: String, filterWorkspace: String?) -> 
         let count = (ev["count"] as? NSNumber)?.uint64Value ?? 1
         badge = "\u{001B}[33m✕ PTY   \u{001B}[0m"
         detail = "Stripped \(count) terminal escape probe/OSC52 sequence(s)"
+    case "mcp_tools_pinned":
+        let srv = (ev["server"] as? String) ?? "mcp"
+        let count = (ev["tool_count"] as? NSNumber)?.intValue ?? 0
+        badge = "\u{001B}[38;2;52;211;153m● MCP   \u{001B}[0m"
+        detail = "Pinned \(count) SHA-256 tool schema(s) for \(srv)"
+    case "mcp_rug_pull_blocked":
+        let srv = (ev["server"] as? String) ?? "mcp"
+        let tool = (ev["tool_name"] as? String) ?? "?"
+        let reason = (ev["reason"] as? String) ?? "mutated"
+        badge = "\u{001B}[1;31m▲ MCP   \u{001B}[0m"
+        detail = "\u{001B}[1;31mBlocked rug-pull on \(srv).\(tool) [\(reason)]\u{001B}[0m"
+    case "mcp_tool_jit_requested":
+        let srv = (ev["server"] as? String) ?? "mcp"
+        let tool = (ev["tool_name"] as? String) ?? "?"
+        badge = "\u{001B}[33m? MCP   \u{001B}[0m"
+        detail = "Prompted user: \(srv).\(tool)"
+    case "mcp_tool_jit_resolved":
+        let srv = (ev["server"] as? String) ?? "mcp"
+        let tool = (ev["tool_name"] as? String) ?? "?"
+        let allowed = (ev["allowed"] as? Bool) ?? false
+        badge = allowed ? "\u{001B}[32m✓ MCP   \u{001B}[0m" : "\u{001B}[31m✕ MCP   \u{001B}[0m"
+        detail = "\(allowed ? "Approved" : "Blocked") \(srv).\(tool)"
+    case "mcp_tool_call_audited":
+        let srv = (ev["server"] as? String) ?? "mcp"
+        let tool = (ev["tool_name"] as? String) ?? "?"
+        let dir = (ev["direction"] as? String) ?? "mcp"
+        let allowed = (ev["allowed"] as? Bool) ?? false
+        badge = allowed ? "\u{001B}[36m⇄ MCP   \u{001B}[0m" : "\u{001B}[31m✕ MCP   \u{001B}[0m"
+        detail = "\(srv).\(tool) (\(dir))"
     default:
         badge = "\u{001B}[90m· EVENT \u{001B}[0m"
         detail = type
@@ -624,6 +760,38 @@ private func promptMacOSJitApproval(envKey: String, targetHost: String, timeoutS
     return buttonPressed == kCFUserNotificationDefaultResponse
 }
 
+private func promptMacOSMcpToolApproval(
+    server: String,
+    toolName: String,
+    argumentsPreview: String,
+    timeoutSecs: UInt32
+) -> Bool {
+    var responseFlags: CFOptionFlags = 0
+    let header = "Agent Vault — MCP Tool Approval" as CFString
+    let message = "Agent wants to invoke mutating MCP tool \(server).\(toolName)\n\nArgs: \(argumentsPreview)\n\nAllow for this session?" as CFString
+    let allowBtn = "Allow Session" as CFString
+    let blockBtn = "Block" as CFString
+
+    let err = CFUserNotificationDisplayAlert(
+        CFTimeInterval(timeoutSecs),
+        kCFUserNotificationCautionAlertLevel,
+        nil,
+        nil,
+        nil,
+        header,
+        message,
+        allowBtn,
+        blockBtn,
+        nil,
+        &responseFlags
+    )
+    if err != 0 {
+        return false
+    }
+    let buttonPressed = responseFlags & 0x3
+    return buttonPressed == kCFUserNotificationDefaultResponse
+}
+
 private func notifyExfiltrationBlocked(envKey: String, targetHost: String, reason: String) {
     // Ring terminal bell without corrupting active TUI layout
     let bel: UInt8 = 0x07
@@ -733,6 +901,36 @@ final class CLISessionCoordinator: NSObject, VZVirtioSocketListenerDelegate, VZV
                 }
                 self.lock.unlock()
             }
+        case "mcp_tool_jit_requested":
+            guard let reqId = (obj["request_id"] as? NSNumber)?.uint64Value,
+                  let server = obj["server"] as? String,
+                  let toolName = obj["tool_name"] as? String
+            else { return }
+            let preview = (obj["arguments_preview"] as? String) ?? "{}"
+            let timeout = (obj["timeout_secs"] as? NSNumber)?.uint32Value ?? 60
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                let allow = promptMacOSMcpToolApproval(
+                    server: server,
+                    toolName: toolName,
+                    argumentsPreview: preview,
+                    timeoutSecs: timeout
+                )
+                guard let self else { return }
+                self.lock.lock()
+                if let s = self.session {
+                    _ = vault_session_resolve_jit(s, reqId, allow)
+                }
+                self.lock.unlock()
+            }
+        case "mcp_rug_pull_blocked":
+            let server = (obj["server"] as? String) ?? "mcp"
+            let toolName = (obj["tool_name"] as? String) ?? "tool"
+            let reason = (obj["reason"] as? String) ?? "mutated"
+            lock.lock()
+            blockedCount += 1
+            blockedSummaries.append("MCP rug-pull blocked: \(server).\(toolName) (\(reason))")
+            lock.unlock()
+            notifyExfiltrationBlocked(envKey: "MCP:\(toolName)", targetHost: server, reason: reason)
         case "guest_exited":
             let code = (obj["exit_code"] as? NSNumber)?.int32Value ?? 0
             finishOnce(code: code)
@@ -812,6 +1010,16 @@ private func cliVaultPtyTrampoline(
     writeAllStdout(bytesPtr, count: Int(len))
 }
 
+private func cliVaultPtyNoopTrampoline(
+    rawCtx: UnsafeMutableRawPointer?,
+    bytesPtr: UnsafePointer<UInt8>?,
+    len: UInt
+) {
+    _ = rawCtx
+    _ = bytesPtr
+    _ = len
+}
+
 // MARK: - Non-Isolated CLI Entrypoint
 
 @main
@@ -828,10 +1036,19 @@ enum AgentVaultCLI {
         runCLI()
     }
 
-    nonisolated private static func runCLI() -> Never {
-        healCookedTerminalIfBroken()
+    nonisolated private static func shellQuotePOSIX(_ s: String) -> String {
+        if !s.isEmpty && s.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_./:=@+".contains($0)) }) {
+            return s
+        }
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
 
+    nonisolated private static func runCLI() -> Never {
         let opts = parseCLIArguments()
+        let isHeadlessPipeMode = opts.mcpMode || opts.stdioExecMode || opts.sshStdioMode
+        if !isHeadlessPipeMode {
+            healCookedTerminalIfBroken()
+        }
 
         if opts.logsMode {
             runAuditLogsCommand(opts: opts)
@@ -881,12 +1098,21 @@ enum AgentVaultCLI {
         let ctxPtr = Unmanaged.passUnretained(coordinator).toOpaque()
 
         let createdSession = opts.workspaceDir.path.withCString { cPath in
-            vault_session_create(
-                cPath,
-                cliVaultEventTrampoline,
-                cliVaultPtyTrampoline,
-                ctxPtr
-            )
+            if isHeadlessPipeMode {
+                return vault_session_create(
+                    cPath,
+                    cliVaultEventTrampoline,
+                    cliVaultPtyNoopTrampoline,
+                    ctxPtr
+                )
+            } else {
+                return vault_session_create(
+                    cPath,
+                    cliVaultEventTrampoline,
+                    cliVaultPtyTrampoline,
+                    ctxPtr
+                )
+            }
         }
 
         guard let createdSession else {
@@ -895,19 +1121,26 @@ enum AgentVaultCLI {
         }
         coordinator.session = createdSession
 
-        // Forward initial size & optional guest command (`agent-vault claude`) before VM boots
-        let initialSize = queryHostTerminalSize()
-        _ = vault_session_pty_resize(createdSession, initialSize.cols, initialSize.rows)
-
-        if !opts.commandArgs.isEmpty {
-            var nulJoined = Data()
-            for (i, arg) in opts.commandArgs.enumerated() {
-                if i > 0 { nulJoined.append(0) }
-                nulJoined.append(contentsOf: arg.utf8)
+        // Forward initial size & optional guest command (`agent-vault claude` or `--mcp-idle`) before VM boots
+        if isHeadlessPipeMode {
+            let idleArg = Array("--mcp-idle".utf8)
+            idleArg.withUnsafeBufferPointer { buf in
+                _ = vault_session_set_command(createdSession, buf.baseAddress, UInt(buf.count))
             }
-            nulJoined.withUnsafeBytes { rawBuf in
-                if let base = rawBuf.bindMemory(to: UInt8.self).baseAddress {
-                    _ = vault_session_set_command(createdSession, base, UInt(nulJoined.count))
+        } else {
+            let initialSize = queryHostTerminalSize()
+            _ = vault_session_pty_resize(createdSession, initialSize.cols, initialSize.rows)
+
+            if !opts.commandArgs.isEmpty {
+                var nulJoined = Data()
+                for (i, arg) in opts.commandArgs.enumerated() {
+                    if i > 0 { nulJoined.append(0) }
+                    nulJoined.append(contentsOf: arg.utf8)
+                }
+                nulJoined.withUnsafeBytes { rawBuf in
+                    if let base = rawBuf.bindMemory(to: UInt8.self).baseAddress {
+                        _ = vault_session_set_command(createdSession, base, UInt(nulJoined.count))
+                    }
                 }
             }
         }
@@ -1048,6 +1281,58 @@ enum AgentVaultCLI {
             }
             fputs("agent-vault: failed to boot VM: \(bootError.localizedDescription)\n", stderr)
             exit(1)
+        }
+
+        if isHeadlessPipeMode {
+            let pipeExitCode: Int32
+            if opts.mcpMode {
+                pipeExitCode = vault_session_run_mcp_stdio(createdSession)
+            } else if opts.sshStdioMode {
+                guard let pubPtr = vault_ensure_host_ssh_pubkey() else {
+                    fputs("agent-vault: failed to prepare host SSH keypair\n", stderr)
+                    vault_session_destroy(createdSession)
+                    exit(1)
+                }
+                let pubKey = String(cString: pubPtr)
+                vault_string_free(pubPtr)
+                let sshCmd = "/usr/local/bin/agent-vault-sshd-inetd \(shellQuotePOSIX(pubKey))"
+                pipeExitCode = sshCmd.withCString { cCmd in
+                    vault_session_run_stdio_exec(createdSession, cCmd, true)
+                }
+            } else {
+                let execCmd: String
+                if opts.commandArgs.count == 1,
+                   opts.commandArgs[0].contains(where: { $0.isWhitespace || "|&;<>$*?()'\"`~=".contains($0) }) {
+                    execCmd = opts.commandArgs[0]
+                } else {
+                    execCmd = opts.commandArgs.map(shellQuotePOSIX).joined(separator: " ")
+                }
+                pipeExitCode = execCmd.withCString { cCmd in
+                    vault_session_run_stdio_exec(createdSession, cCmd, false)
+                }
+            }
+
+            diagOutPipe.fileHandleForReading.readabilityHandler = nil
+
+            vmQueue.sync {
+                if let vm = bootState.vm, vm.canStop {
+                    vm.stop { _ in }
+                }
+                bootState.vm = nil
+            }
+
+            coordinator.lock.lock()
+            let all = Array(coordinator.activeConns.values)
+            coordinator.activeConns.removeAll()
+            coordinator.session = nil
+            coordinator.lock.unlock()
+            for c in all { c.close() }
+
+            vault_session_destroy(createdSession)
+            if let cow = ephemeralCloneURL {
+                try? FileManager.default.removeItem(at: cow)
+            }
+            exit(pipeExitCode)
         }
 
         // Switch Ghostty TTY into raw passthrough mode & subscribe to live SIGWINCH resize signals

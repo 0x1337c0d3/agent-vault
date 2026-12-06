@@ -27,7 +27,17 @@
   "bundle": {
     "active": true,
     "targets": ["msi", "nsis", "deb", "appimage"],
+    "resources": {
+      "../../guest/out/vmlinuz": "Guest/vmlinuz",
+      "../../guest/out/initramfs.cpio.gz": "Guest/initramfs.cpio.gz",
+      "../../config/egress-allowlist.yaml": "Config/egress-allowlist.yaml"
+    },
     "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
       "icons/icon.png"
     ]
   }

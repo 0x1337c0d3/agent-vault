@@ -56,10 +56,20 @@ targets:
             cp -f "${GUEST_SRC}/vmlinuz" "${GUEST_DST}/vmlinuz"
             cp -f "${GUEST_SRC}/initramfs.cpio.gz" "${GUEST_DST}/initramfs.cpio.gz"
           fi
+          EGRESS_YAML="${SRCROOT}/../config/egress-allowlist.yaml"
+          if [ -f "${EGRESS_YAML}" ]; then
+            mkdir -p "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+            cp -f "${EGRESS_YAML}" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/egress-allowlist.yaml"
+          fi
           CLI_SRC="${SRCROOT}/../target/cli/agent-vault"
           if [ -f "${CLI_SRC}" ]; then
             cp -f "${CLI_SRC}" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault"
-            codesign --force --sign - --entitlements "${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault"
+            SIGN_ID="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+            if [ "${SIGN_ID}" = "-" ]; then
+              codesign --force --sign - --entitlements "${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault"
+            else
+              codesign --force --options runtime --timestamp --sign "${SIGN_ID}" --entitlements "${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault"
+            fi
           fi
     settings:
       base:

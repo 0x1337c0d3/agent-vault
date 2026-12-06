@@ -72,4 +72,32 @@ pub enum VaultEvent {
     EscapeSequencesFiltered {
         count: u64,
     },
+    McpToolsPinned {
+        server: String,
+        tool_count: usize,
+    },
+    McpRugPullBlocked {
+        server: String,
+        tool_name: String,
+        reason: String,
+    },
+    McpToolJitRequested {
+        request_id: u64,
+        server: String,
+        tool_name: String,
+        arguments_preview: String,
+        timeout_secs: u32,
+    },
+    McpToolJitResolved {
+        request_id: u64,
+        server: String,
+        tool_name: String,
+        allowed: bool,
+    },
+    McpToolCallAudited {
+        direction: String,
+        server: String,
+        tool_name: String,
+        allowed: bool,
+    },
 }

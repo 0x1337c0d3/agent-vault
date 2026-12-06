@@ -1,0 +1,347 @@
+name: Build Apps
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# ---------------------------------------------------------------------------
+# Future macOS Code Signing & Notarization Setup (Optional Repository Secrets)
+# ---------------------------------------------------------------------------
+# By default, macOS builds use ad-hoc signing (`-`) and succeed with zero secrets.
+# Note: Apple restricts `com.apple.security.virtualization` on Developer ID / App Store
+# builds, so when enabling real signing you will also need an Apple Developer
+# provisioning profile with the Virtualization entitlement enabled.
+#
+# To enable Developer ID signing later, add these repository secrets:
+#   - APPLE_CERTIFICATE_BASE64              Base64-encoded .p12 certificate
+#   - APPLE_CERTIFICATE_PASSWORD            Password for the .p12 certificate
+#   - APPLE_SIGNING_IDENTITY                e.g. "Developer ID Application: Name (TEAMID)"
+#   - APPLE_TEAM_ID                         10-char Apple Developer Team ID
+#   - APPLE_PROVISIONING_PROFILE_BASE64     (Optional) Base64-encoded .provisionprofile
+#   - APPLE_PROVISIONING_PROFILE_SPECIFIER  (Optional) Provisioning profile name or UUID
+#
+# To also enable Apple notarization + stapling, add:
+#   - APPLE_ID                              Apple ID email
+#   - APPLE_APP_SPECIFIC_PASSWORD           App-specific password for notarytool
+# ---------------------------------------------------------------------------
+
+jobs:
+  check:
+    name: Rust Lint & Unit Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit & integration tests
+        run: cargo test --workspace
+
+  build-macos:
+    name: Build macOS App & CLI (arm64)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Install Rust toolchain & cross-targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,aarch64-unknown-linux-musl
+          components: llvm-tools
+
+      - name: Cache Alpine APK packages
+        uses: actions/cache@v4
+        with:
+          path: target/alpine-apk-cache
+          key: alpine-apk-aarch64-${{ hashFiles('guest/assemble_rootfs.py') }}
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Detect macOS code signing configuration
+        id: signing
+        env:
+          CERT_B64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          CERT_PASS: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SIGN_ID: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID_SEC: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASS: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -n "$CERT_B64" && -n "$CERT_PASS" && -n "$SIGN_ID" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "==> Apple code signing secrets detected; Developer ID signing enabled."
+            if [[ -n "$APPLE_ID_SEC" && -n "$APPLE_APP_PASS" && -n "$TEAM_ID" ]]; then
+              echo "notarize=true" >> "$GITHUB_OUTPUT"
+              echo "==> Apple notarization secrets detected; notarization enabled."
+            else
+              echo "notarize=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+            echo "==> No Apple signing secrets configured; building with ad-hoc signature (-)."
+          fi
+
+      - name: Import Apple signing certificate & provisioning profile
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_PROVISIONING_PROFILE_SPECIFIER: ${{ secrets.APPLE_PROVISIONING_PROFILE_SPECIFIER }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/agent-vault-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/certificate.p12"
+
+          echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          rm -f "$CERT_PATH"
+
+          if [[ -n "$APPLE_PROVISIONING_PROFILE_BASE64" ]]; then
+            PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+            mkdir -p "$PROFILES_DIR"
+            echo "$APPLE_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILES_DIR/ci.provisionprofile"
+          fi
+
+          {
+            echo "KEYCHAIN_PATH=$KEYCHAIN_PATH"
+            echo "CODESIGN_IDENTITY=$APPLE_SIGNING_IDENTITY"
+            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            echo "PROVISIONING_PROFILE_SPECIFIER=$APPLE_PROVISIONING_PROFILE_SPECIFIER"
+          } >> "$GITHUB_ENV"
+
+      - name: Build aarch64 guest Linux kernel & initramfs
+        run: ./guest/build-rootfs.sh aarch64
+
+      - name: Build standalone agent-vault CLI
+        run: ./scripts/build-cli.sh release
+
+      - name: Build native AgentVault.app (Release)
+        run: ./scripts/build-app.sh Release
+
+      - name: Verify macOS code signatures
+        run: |
+          codesign --verify --verbose=2 target/cli/agent-vault
+          codesign --verify --deep --strict --verbose=2 macos/Build/Products/Release/AgentVault.app
+
+      - name: Notarize & staple AgentVault.app
+        if: steps.signing.outputs.notarize == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          NOTARIZE_ZIP="$RUNNER_TEMP/AgentVault-notarize.zip"
+          ditto -c -k --sequesterRsrc --keepParent \
+            macos/Build/Products/Release/AgentVault.app \
+            "$NOTARIZE_ZIP"
+          xcrun notarytool submit "$NOTARIZE_ZIP" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple macos/Build/Products/Release/AgentVault.app
+          rm -f "$NOTARIZE_ZIP"
+
+      - name: Package macOS release artifacts
+        run: |
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent \
+            macos/Build/Products/Release/AgentVault.app \
+            dist/AgentVault-macos-arm64.zip
+          tar -C target/cli -czf dist/agent-vault-cli-macos-arm64.tar.gz agent-vault
+          ls -lh dist/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-vault-macos-arm64
+          path: |
+            dist/AgentVault-macos-arm64.zip
+            dist/agent-vault-cli-macos-arm64.tar.gz
+          if-no-files-found: error
+
+      - name: Clean up temporary signing keychain
+        if: always() && steps.signing.outputs.enabled == 'true'
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" && -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+
+  build-linux:
+    name: Build Linux Tauri App (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            file
+
+      - name: Install Rust toolchain & musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+          components: llvm-tools
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache Alpine APK packages
+        uses: actions/cache@v4
+        with:
+          path: target/alpine-apk-cache
+          key: alpine-apk-x86_64-${{ hashFiles('guest/assemble_rootfs.py') }}
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            tauri/src-tauri -> tauri/src-tauri/target
+
+      - name: Build x86_64 guest Linux kernel & initramfs
+        run: ./guest/build-rootfs.sh x86_64
+
+      - name: Install Tauri frontend dependencies
+        working-directory: tauri
+        run: bun install --frozen-lockfile
+
+      - name: Build Linux agent-vault CLI
+        run: |
+          cargo build --release -p vault-vmm --bin agent-vault
+          mkdir -p dist
+          tar -C target/release -czf dist/agent-vault-cli-linux-x86_64.tar.gz agent-vault
+
+      - name: Build Tauri Linux bundles (.deb & .AppImage)
+        working-directory: tauri
+        env:
+          # Avoids linuxdeploy strip error on Ubuntu 24.04 .relr.dyn sections
+          NO_STRIP: "true"
+        run: bun run tauri build --bundles deb,appimage
+
+      - name: Upload Linux Tauri & CLI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-vault-linux-x86_64
+          path: |
+            tauri/src-tauri/target/release/bundle/deb/*.deb
+            tauri/src-tauri/target/release/bundle/appimage/*.AppImage
+            dist/agent-vault-cli-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows Tauri App (x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain & musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+          components: llvm-tools
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache Alpine APK packages
+        uses: actions/cache@v4
+        with:
+          path: target/alpine-apk-cache
+          key: alpine-apk-x86_64-${{ hashFiles('guest/assemble_rootfs.py') }}
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            tauri/src-tauri -> tauri/src-tauri/target
+
+      - name: Build x86_64 guest Linux kernel & initramfs
+        shell: bash
+        run: ./guest/build-rootfs.sh x86_64
+
+      - name: Install Tauri frontend dependencies
+        working-directory: tauri
+        run: bun install --frozen-lockfile
+
+      - name: Build Windows agent-vault CLI & verify PowerShell setup script
+        run: |
+          cargo build --release -p vault-vmm --bin agent-vault
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-desktop-agents.ps1 -Repo . -Agents all -DryRun
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path target/release/agent-vault.exe -DestinationPath dist/agent-vault-cli-windows-x86_64.zip -Force
+
+      - name: Build Tauri Windows bundles (.msi & NSIS .exe)
+        working-directory: tauri
+        run: bun run tauri build --bundles msi,nsis
+
+      - name: Upload Windows Tauri & CLI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-vault-windows-x86_64
+          path: |
+            tauri/src-tauri/target/release/bundle/msi/*.msi
+            tauri/src-tauri/target/release/bundle/nsis/*-setup.exe
+            dist/agent-vault-cli-windows-x86_64.zip
+          if-no-files-found: error

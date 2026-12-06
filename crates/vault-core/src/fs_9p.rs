@@ -18,6 +18,7 @@ use crate::canary::{
     pem_bytes_contain_private_key, CanaryVault,
 };
 use crate::events::VaultEvent;
+use crate::mcp::{wildcard_match, McpEngine, VirtualMcpNode};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 use std::collections::HashMap;
@@ -196,22 +197,44 @@ struct FidEntry {
 
 const MAX_CACHED_DIRS: usize = 256;
 
+struct VirtualFidEntry {
+    components: Vec<String>,
+    open_handle: Option<VirtualOpenHandle>,
+}
+
+enum VirtualOpenHandle {
+    Dir(Vec<CachedDirEntry>),
+    File(Vec<u8>),
+}
+
+const MCP_VIRTUAL_QID_MASK: u64 = 1u64 << 62;
+
 /// Cross-platform capability-confined `9P2000.L` filesystem server.
 pub struct Fs9pServer {
     root_dir: Arc<Dir>,
     dir_cache: Mutex<HashMap<String, Arc<Dir>>>,
     vault: Arc<CanaryVault>,
+    mcp_engine: Option<Arc<McpEngine>>,
     env_qid_versions: Mutex<HashMap<u64, EnvRevisionEntry>>,
 }
 
 impl Fs9pServer {
     pub fn new(workspace_root: &Path, vault: Arc<CanaryVault>) -> io::Result<Self> {
+        Self::new_with_mcp(workspace_root, vault, None)
+    }
+
+    pub fn new_with_mcp(
+        workspace_root: &Path,
+        vault: Arc<CanaryVault>,
+        mcp_engine: Option<Arc<McpEngine>>,
+    ) -> io::Result<Self> {
         ensure_sufficient_open_fd_limit();
         let root_dir = Arc::new(Dir::open_ambient_dir(workspace_root, ambient_authority())?);
         Ok(Self {
             root_dir,
             dir_cache: Mutex::new(HashMap::with_capacity(64)),
             vault,
+            mcp_engine,
             env_qid_versions: Mutex::new(HashMap::new()),
         })
     }
@@ -229,6 +252,8 @@ impl Fs9pServer {
         let mut reader = BufReader::with_capacity(64 * 1024, read_half);
         let mut negotiated_msize = DEFAULT_MAX_MSIZE;
         let mut fids: HashMap<u32, FidEntry> = HashMap::new();
+        let mut virtual_mcp_fids: HashMap<u32, VirtualFidEntry> = HashMap::new();
+        let mut is_mcp_mount = false;
         let mut hdr = [0u8; HEADER_SIZE];
 
         loop {
@@ -255,7 +280,21 @@ impl Fs9pServer {
                 reader.read_exact(&mut body).await?;
             }
 
-            let response = if tokio::runtime::Handle::current().runtime_flavor()
+            if msg_type == P9_TATTACH && peek_attach_aname(&body).as_deref() == Some("mcp") {
+                is_mcp_mount = true;
+            }
+
+            let response = if is_mcp_mount {
+                self.dispatch_virtual_mcp_message_async(
+                    msg_type,
+                    tag,
+                    &body,
+                    &mut negotiated_msize,
+                    &mut virtual_mcp_fids,
+                    &emit_event,
+                )
+                .await
+            } else if tokio::runtime::Handle::current().runtime_flavor()
                 == tokio::runtime::RuntimeFlavor::MultiThread
             {
                 tokio::task::block_in_place(|| {
@@ -1173,6 +1212,567 @@ impl Fs9pServer {
     }
 
     // -----------------------------------------------------------------------
+    // Virtual Read-Only `/mcp` 9P2000.L Mount (`aname = "mcp"`)
+    // -----------------------------------------------------------------------
+
+    async fn dispatch_virtual_mcp_message_async<FEvent>(
+        &self,
+        msg_type: u8,
+        tag: u16,
+        body: &[u8],
+        negotiated_msize: &mut u32,
+        fids: &mut HashMap<u32, VirtualFidEntry>,
+        emit_event: &FEvent,
+    ) -> Vec<u8>
+    where
+        FEvent: Fn(VaultEvent) + Send + Sync,
+    {
+        let mut dec = Decoder::new(body);
+        let res = match msg_type {
+            P9_TVERSION => self.on_version(&mut dec, negotiated_msize),
+            P9_TFLUSH => Ok((P9_RFLUSH, Vec::new())),
+            P9_TATTACH => {
+                let fid = match dec.read_u32() {
+                    Ok(v) => v,
+                    Err(e) => return encode_frame(P9_RLERROR, tag, &e.to_le_bytes()),
+                };
+                let qid = virtual_mcp_qid(&[], true);
+                fids.insert(
+                    fid,
+                    VirtualFidEntry {
+                        components: Vec::new(),
+                        open_handle: None,
+                    },
+                );
+                let mut out = Encoder::new();
+                out.write_qid(qid);
+                Ok((P9_RATTACH, out.finish()))
+            }
+            P9_TWALK => self.on_virtual_mcp_walk(&mut dec, fids, emit_event).await,
+            P9_TGETATTR => self.on_virtual_mcp_getattr(&mut dec, fids, emit_event).await,
+            P9_TLOPEN => {
+                self.on_virtual_mcp_lopen(&mut dec, *negotiated_msize, fids, emit_event)
+                    .await
+            }
+            P9_TREAD => self.on_virtual_mcp_read(&mut dec, fids),
+            P9_TREADDIR => self.on_virtual_mcp_readdir(&mut dec, fids, emit_event).await,
+            P9_TCLUNK => {
+                match dec.read_u32().and_then(|fid| fids.remove(&fid).ok_or(LINUX_EBADF)) {
+                    Ok(_) => Ok((P9_RCLUNK, Vec::new())),
+                    Err(e) => Err(e),
+                }
+            }
+            P9_TSTATFS => {
+                let mut out = Encoder::with_capacity(64);
+                out.write_u32(V9FS_MAGIC);
+                out.write_u32(4096);
+                out.write_u64(1024);
+                out.write_u64(0);
+                out.write_u64(0);
+                out.write_u64(1024);
+                out.write_u64(0);
+                out.write_u64(2);
+                out.write_u32(255);
+                Ok((P9_RSTATFS, out.finish()))
+            }
+            P9_TFSYNC => Ok((P9_RFSYNC, Vec::new())),
+            P9_TLOCK => Ok((P9_RLOCK, vec![0u8])),
+            P9_TGETLOCK => self.on_getlock(&mut dec),
+            // Strictly read-only virtual mount: reject all mutations with `EACCES`
+            P9_TLCREATE | P9_TWRITE | P9_TREMOVE | P9_TSETATTR | P9_TMKDIR | P9_TUNLINKAT
+            | P9_TRENAME | P9_TRENAMEAT | P9_TSYMLINK | P9_TLINK | P9_TMKNOD => Err(LINUX_EACCES),
+            _ => Err(LINUX_EOPNOTSUPP),
+        };
+
+        match res {
+            Ok((resp_type, payload)) => encode_frame(resp_type, tag, &payload),
+            Err(errno) => encode_frame(P9_RLERROR, tag, &errno.to_le_bytes()),
+        }
+    }
+
+    async fn resolve_virtual_mcp_node<FEvent>(
+        &self,
+        components: &[String],
+        emit_event: &FEvent,
+    ) -> Result<VirtualMcpNode, u32>
+    where
+        FEvent: Fn(VaultEvent) + Send + Sync,
+    {
+        if let Some(ref mcp) = self.mcp_engine {
+            mcp.virtual_mcp_node_async(components, emit_event).await
+        } else if components.is_empty() {
+            Ok(VirtualMcpNode::Dir(vec![crate::mcp::VirtualMcpDirEntry::file(
+                "index.json",
+            )]))
+        } else if components.len() == 1 && components[0] == "index.json" {
+            Ok(VirtualMcpNode::File {
+                mode: 0o100444,
+                bytes: b"{\n  \"schema\": \"agent-vault.mcpfs/v1\",\n  \"servers\": {}\n}\n".to_vec(),
+            })
+        } else {
+            Err(LINUX_ENOENT)
+        }
+    }
+
+    async fn on_virtual_mcp_walk<FEvent>(
+        &self,
+        dec: &mut Decoder<'_>,
+        fids: &mut HashMap<u32, VirtualFidEntry>,
+        emit_event: &FEvent,
+    ) -> Result<(u8, Vec<u8>), u32>
+    where
+        FEvent: Fn(VaultEvent) + Send + Sync,
+    {
+        let fid = dec.read_u32()?;
+        let newfid = dec.read_u32()?;
+        let nwname = dec.read_u16()? as usize;
+        if nwname > 16 {
+            return Err(LINUX_EINVAL);
+        }
+
+        let mut cur = fids.get(&fid).ok_or(LINUX_EBADF)?.components.clone();
+        let mut qids = Vec::with_capacity(nwname);
+        let mut prev_is_dir: Option<bool> = None;
+
+        for idx in 0..nwname {
+            let name = dec.read_str()?;
+            if name.is_empty() || name == "." {
+                // stay
+            } else if name == ".." {
+                cur.pop();
+            } else {
+                validate_single_component(&name)?;
+                if prev_is_dir == Some(false) {
+                    break;
+                }
+                cur.push(name);
+            }
+
+            match self.resolve_virtual_mcp_node(&cur, emit_event).await {
+                Ok(node) => {
+                    let is_dir = matches!(node, VirtualMcpNode::Dir(_));
+                    prev_is_dir = Some(is_dir);
+                    qids.push(virtual_mcp_qid(&cur, is_dir));
+                }
+                Err(e) => {
+                    if idx == 0 {
+                        return Err(e);
+                    }
+                    break;
+                }
+            }
+        }
+
+        if qids.len() == nwname {
+            fids.insert(
+                newfid,
+                VirtualFidEntry {
+                    components: cur,
+                    open_handle: None,
+                },
+            );
+        }
+
+        let mut out = Encoder::new();
+        out.write_u16(qids.len() as u16);
+        for q in qids {
+            out.write_qid(q);
+        }
+        Ok((P9_RWALK, out.finish()))
+    }
+
+    async fn on_virtual_mcp_getattr<FEvent>(
+        &self,
+        dec: &mut Decoder<'_>,
+        fids: &HashMap<u32, VirtualFidEntry>,
+        emit_event: &FEvent,
+    ) -> Result<(u8, Vec<u8>), u32>
+    where
+        FEvent: Fn(VaultEvent) + Send + Sync,
+    {
+        let fid = dec.read_u32()?;
+        let _req_mask = dec.read_u64()?;
+        let components = fids.get(&fid).ok_or(LINUX_EBADF)?.components.clone();
+        let node = self.resolve_virtual_mcp_node(&components, emit_event).await?;
+        let (is_dir, mode, size) = match &node {
+            VirtualMcpNode::Dir(_) => (true, S_IFDIR_MODE | 0o555, 4096u64),
+            VirtualMcpNode::File { mode, bytes } => (false, *mode, bytes.len() as u64),
+        };
+        let qid = virtual_mcp_qid(&components, is_dir);
+
+        let mut out = Encoder::with_capacity(160);
+        out.write_u64(P9_GETATTR_BASIC);
+        out.write_qid(qid);
+        out.write_u32(mode);
+        out.write_u32(0);
+        out.write_u32(0);
+        out.write_u64(1);
+        out.write_u64(0);
+        out.write_u64(size);
+        out.write_u64(4096);
+        out.write_u64(size.div_ceil(512));
+        for _ in 0..9 {
+            out.write_u64(0);
+        }
+        out.write_u64(qid.version as u64);
+        Ok((P9_RGETATTR, out.finish()))
+    }
+
+    async fn on_virtual_mcp_lopen<FEvent>(
+        &self,
+        dec: &mut Decoder<'_>,
+        msize: u32,
+        fids: &mut HashMap<u32, VirtualFidEntry>,
+        emit_event: &FEvent,
+    ) -> Result<(u8, Vec<u8>), u32>
+    where
+        FEvent: Fn(VaultEvent) + Send + Sync,
+    {
+        let fid = dec.read_u32()?;
+        let linux_flags = dec.read_u32()?;
+        if has_linux_write_intent(linux_flags) {
+            return Err(LINUX_EACCES);
+        }
+
+        let components = fids.get(&fid).ok_or(LINUX_EBADF)?.components.clone();
+        let node = self.resolve_virtual_mcp_node(&components, emit_event).await?;
+        let (qid, handle) = match node {
+            VirtualMcpNode::Dir(entries) => {
+                let cached = build_virtual_dir_entries(&components, &entries);
+                (
+                    virtual_mcp_qid(&components, true),
+                    VirtualOpenHandle::Dir(cached),
+                )
+            }
+            VirtualMcpNode::File { bytes, .. } => (
+                virtual_mcp_qid(&components, false),
+                VirtualOpenHandle::File(bytes),
+            ),
+        };
+
+        if let Some(entry) = fids.get_mut(&fid) {
+            entry.open_handle = Some(handle);
+        }
+
+        let iounit = msize.saturating_sub(24);
+        let mut out = Encoder::new();
+        out.write_qid(qid);
+        out.write_u32(iounit);
+        Ok((P9_RLOPEN, out.finish()))
+    }
+
+    fn on_virtual_mcp_read(
+        &self,
+        dec: &mut Decoder<'_>,
+        fids: &HashMap<u32, VirtualFidEntry>,
+    ) -> Result<(u8, Vec<u8>), u32> {
+        let fid = dec.read_u32()?;
+        let offset = dec.read_u64()? as usize;
+        let count = dec.read_u32()? as usize;
+        let entry = fids.get(&fid).ok_or(LINUX_EBADF)?;
+        let Some(VirtualOpenHandle::File(ref buf)) = entry.open_handle else {
+            return Err(LINUX_EISDIR);
+        };
+        let start = offset.min(buf.len());
+        let end = start.saturating_add(count).min(buf.len());
+        let slice = &buf[start..end];
+        let mut out = Encoder::with_capacity(4 + slice.len());
+        out.write_u32(slice.len() as u32);
+        out.write_raw(slice);
+        Ok((P9_RREAD, out.finish()))
+    }
+
+    async fn on_virtual_mcp_readdir<FEvent>(
+        &self,
+        dec: &mut Decoder<'_>,
+        fids: &mut HashMap<u32, VirtualFidEntry>,
+        emit_event: &FEvent,
+    ) -> Result<(u8, Vec<u8>), u32>
+    where
+        FEvent: Fn(VaultEvent) + Send + Sync,
+    {
+        let fid = dec.read_u32()?;
+        let offset = dec.read_u64()? as usize;
+        let max_bytes = dec.read_u32()? as usize;
+        let components = fids.get(&fid).ok_or(LINUX_EBADF)?.components.clone();
+
+        if offset == 0 {
+            if let VirtualMcpNode::Dir(entries) =
+                self.resolve_virtual_mcp_node(&components, emit_event).await?
+            {
+                let cached = build_virtual_dir_entries(&components, &entries);
+                if let Some(f) = fids.get_mut(&fid) {
+                    f.open_handle = Some(VirtualOpenHandle::Dir(cached));
+                }
+            }
+        }
+
+        let entry = fids.get(&fid).ok_or(LINUX_EBADF)?;
+        let Some(VirtualOpenHandle::Dir(ref items)) = entry.open_handle else {
+            return Err(LINUX_ENOTDIR);
+        };
+
+        let mut entries_buf = Encoder::new();
+        for (idx, item) in items.iter().enumerate().skip(offset) {
+            let record_len = 13 + 8 + 1 + 2 + item.name.len();
+            if entries_buf.len() + record_len > max_bytes {
+                break;
+            }
+            entries_buf.write_qid(item.qid);
+            entries_buf.write_u64((idx + 1) as u64);
+            entries_buf.write_u8(item.dtype);
+            entries_buf.write_str(&item.name);
+        }
+
+        let raw_records = entries_buf.finish();
+        let mut out = Encoder::with_capacity(4 + raw_records.len());
+        out.write_u32(raw_records.len() as u32);
+        out.write_raw(&raw_records);
+        Ok((P9_RREADDIR, out.finish()))
+    }
+
+    // -----------------------------------------------------------------------
+    // Confined Workspace Helpers for Inbound `agent-vault mcp`
+    // -----------------------------------------------------------------------
+
+    pub fn confined_read_for_mcp<FEvent>(
+        &self,
+        rel_path: &str,
+        emit_event: &FEvent,
+    ) -> Result<Vec<u8>, u32>
+    where
+        FEvent: Fn(VaultEvent),
+    {
+        let components = parse_confined_rel_components(rel_path)?;
+        if components.is_empty() {
+            return Err(LINUX_EISDIR);
+        }
+
+        if is_unconditionally_locked_secret_path(&components, self.vault.custom_locked_patterns()) {
+            emit_event(VaultEvent::SecretFileAccessBlocked {
+                relative_path: join_rel_path(&components),
+                operation: "mcp_read".to_string(),
+            });
+            return Err(LINUX_EACCES);
+        }
+
+        let st = self.stat_components(&components)?;
+        if st.is_symlink() {
+            return Err(LINUX_ELOOP);
+        }
+        if st.is_dir() {
+            return Err(LINUX_EISDIR);
+        }
+
+        if is_shadowed_secret_components(&components) {
+            return self.load_shadowed_env_bytes(&components);
+        }
+
+        if components.last().is_some_and(|n| is_pem_filename(n))
+            && self.is_private_pem_on_disk(&components, st.size)
+        {
+            emit_event(VaultEvent::SecretFileAccessBlocked {
+                relative_path: join_rel_path(&components),
+                operation: "mcp_read_private_pem".to_string(),
+            });
+            return Err(LINUX_EACCES);
+        }
+
+        let mut file = self.open_confined_file(&components, 0, None)?;
+        use std::io::Read;
+        let mut out = Vec::new();
+        file.read_to_end(&mut out).map_err(io_error_to_linux)?;
+        Ok(out)
+    }
+
+    pub fn confined_write_for_mcp<FEvent>(
+        &self,
+        rel_path: &str,
+        data: &[u8],
+        emit_event: &FEvent,
+    ) -> Result<(), u32>
+    where
+        FEvent: Fn(VaultEvent),
+    {
+        let components = parse_confined_rel_components(rel_path)?;
+        if components.is_empty() {
+            return Err(LINUX_EISDIR);
+        }
+
+        if is_unconditionally_locked_secret_path(&components, self.vault.custom_locked_patterns()) {
+            emit_event(VaultEvent::SecretFileAccessBlocked {
+                relative_path: join_rel_path(&components),
+                operation: "mcp_write".to_string(),
+            });
+            return Err(LINUX_EACCES);
+        }
+
+        if self.is_write_protected(&components) {
+            emit_event(VaultEvent::GitWriteBlocked {
+                relative_path: join_rel_path(&components),
+                operation: "mcp_write".to_string(),
+            });
+            return Err(LINUX_EACCES);
+        }
+
+        // Ensure parent subdirectories exist within confined `root_dir` without following symlinks
+        for depth in 1..components.len() {
+            let sub = &components[..depth];
+            if self.stat_components(sub).is_err() {
+                if self.is_write_protected(sub) {
+                    return Err(LINUX_EACCES);
+                }
+                let rel_sub = join_rel_path(sub);
+                self.root_dir
+                    .create_dir(&rel_sub)
+                    .map_err(io_error_to_linux)?;
+            }
+        }
+
+        if let Ok(st) = self.stat_components(&components) {
+            if st.is_symlink() {
+                return Err(LINUX_ELOOP);
+            }
+            if st.is_dir() {
+                return Err(LINUX_EISDIR);
+            }
+        }
+
+        let mut file = self.open_confined_file(
+            &components,
+            LINUX_O_WRONLY | LINUX_O_CREAT | LINUX_O_TRUNC,
+            Some(0o644),
+        )?;
+        use std::io::Write;
+        file.write_all(data).map_err(io_error_to_linux)?;
+        Ok(())
+    }
+
+    pub fn confined_glob_for_mcp(&self, pattern: &str) -> Result<Vec<String>, u32> {
+        let norm_pat = pattern.trim().trim_start_matches("./").replace('\\', "/");
+        let mut results = Vec::new();
+        self.walk_workspace_files_for_mcp(&[], 0, &mut |components, _st| {
+            let rel = join_rel_path(components);
+            if wildcard_match(&norm_pat, &rel)
+                || components
+                    .last()
+                    .is_some_and(|leaf| wildcard_match(&norm_pat, leaf))
+            {
+                results.push(rel);
+            }
+        })?;
+        results.sort();
+        Ok(results)
+    }
+
+    pub fn confined_grep_for_mcp(
+        &self,
+        pattern: &str,
+        sub_path: &str,
+    ) -> Result<Vec<String>, u32> {
+        if pattern.is_empty() {
+            return Ok(Vec::new());
+        }
+        let prefix = sub_path
+            .trim()
+            .trim_start_matches('/')
+            .trim_start_matches("./")
+            .trim_end_matches('/');
+
+        let mut hits = Vec::new();
+        self.walk_workspace_files_for_mcp(&[], 0, &mut |components, st| {
+            if hits.len() >= 500 || st.size > 2 * 1024 * 1024 {
+                return;
+            }
+            let rel = join_rel_path(components);
+            if !prefix.is_empty() && rel != prefix && !rel.starts_with(&format!("{prefix}/")) {
+                return;
+            }
+            if is_unconditionally_locked_secret_path(
+                components,
+                self.vault.custom_locked_patterns(),
+            ) {
+                return;
+            }
+            if components.last().is_some_and(|n| is_pem_filename(n))
+                && self.is_private_pem_on_disk(components, st.size)
+            {
+                return;
+            }
+
+            let bytes = if is_shadowed_secret_components(components) {
+                match self.load_shadowed_env_bytes(components) {
+                    Ok(b) => b,
+                    Err(_) => return,
+                }
+            } else {
+                let Ok(mut f) = self.open_confined_file(components, 0, None) else {
+                    return;
+                };
+                let mut b = Vec::new();
+                use std::io::Read;
+                if f.read_to_end(&mut b).is_err() {
+                    return;
+                }
+                b
+            };
+
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return;
+            };
+            for (line_idx, line) in text.lines().enumerate() {
+                if line.contains(pattern) {
+                    hits.push(format!("{rel}:{}: {line}", line_idx + 1));
+                    if hits.len() >= 500 {
+                        break;
+                    }
+                }
+            }
+        })?;
+        Ok(hits)
+    }
+
+    fn walk_workspace_files_for_mcp<F>(
+        &self,
+        dir_components: &[String],
+        depth: usize,
+        visit: &mut F,
+    ) -> Result<(), u32>
+    where
+        F: FnMut(&[String], &PortableStat),
+    {
+        if depth > 12 {
+            return Ok(());
+        }
+        let dir = self.resolve_intermediate_dir(dir_components)?;
+        let entries = dir.entries().map_err(io_error_to_linux)?;
+        for item in entries.flatten() {
+            let name = item.file_name().to_string_lossy().to_string();
+            if matches!(
+                name.as_str(),
+                ".git" | "node_modules" | "target" | "dist" | "Build" | ".next"
+            ) {
+                continue;
+            }
+            let Ok(meta) = dir.symlink_metadata(&name) else {
+                continue;
+            };
+            let mut child = dir_components.to_vec();
+            child.push(name);
+            let st = portable_stat_from_meta(&meta, &child);
+            if st.is_symlink() {
+                continue;
+            }
+            if st.is_dir() {
+                let _ = self.walk_workspace_files_for_mcp(&child, depth + 1, visit);
+            } else {
+                visit(&child, &st);
+            }
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
     // Confined `cap_std::fs::Dir` Helpers (O(1) Cached Capability Handles)
     // -----------------------------------------------------------------------
 
@@ -1690,6 +2290,9 @@ pub fn is_write_protected_path(components: &[String]) -> bool {
     if is_shadowable_secret_filename(leaf)
         || is_pem_filename(leaf)
         || leaf.eq_ignore_ascii_case(".agentvault")
+        || leaf.eq_ignore_ascii_case(".agentvault.toml")
+        || leaf.eq_ignore_ascii_case(".agentvault.yaml")
+        || leaf.eq_ignore_ascii_case(".agentvault.yml")
         || is_unconditionally_locked_secret_path(components, &[])
     {
         return true;
@@ -1766,6 +2369,76 @@ fn join_rel_path(components: &[String]) -> String {
     } else {
         components.join("/")
     }
+}
+
+fn peek_attach_aname(body: &[u8]) -> Option<String> {
+    let mut dec = Decoder::new(body);
+    let _fid = dec.read_u32().ok()?;
+    let _afid = dec.read_u32().ok()?;
+    let _uname = dec.read_str().ok()?;
+    dec.read_str().ok()
+}
+
+fn virtual_mcp_qid(components: &[String], is_dir: bool) -> Qid {
+    Qid {
+        qtype: if is_dir { QTDIR } else { QTFILE },
+        version: 0,
+        path: MCP_VIRTUAL_QID_MASK | fnv1a_path_ino(components),
+    }
+}
+
+fn build_virtual_dir_entries(
+    parent_components: &[String],
+    entries: &[crate::mcp::VirtualMcpDirEntry],
+) -> Vec<CachedDirEntry> {
+    let mut out = Vec::with_capacity(entries.len() + 2);
+    out.push(CachedDirEntry {
+        qid: virtual_mcp_qid(parent_components, true),
+        dtype: DT_DIR_VAL,
+        name: ".".to_string(),
+    });
+    let parent_up = if parent_components.is_empty() {
+        &[][..]
+    } else {
+        &parent_components[..parent_components.len() - 1]
+    };
+    out.push(CachedDirEntry {
+        qid: virtual_mcp_qid(parent_up, true),
+        dtype: DT_DIR_VAL,
+        name: "..".to_string(),
+    });
+    for e in entries {
+        let mut child = parent_components.to_vec();
+        child.push(e.name.clone());
+        out.push(CachedDirEntry {
+            qid: virtual_mcp_qid(&child, e.is_dir),
+            dtype: if e.is_dir { DT_DIR_VAL } else { DT_REG_VAL },
+            name: e.name.clone(),
+        });
+    }
+    out
+}
+
+fn parse_confined_rel_components(rel_path: &str) -> Result<Vec<String>, u32> {
+    let trimmed = rel_path.trim().trim_start_matches('/').trim_start_matches("./");
+    if trimmed.is_empty() || trimmed == "." {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for seg in trimmed.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if out.pop().is_none() {
+                return Err(LINUX_EACCES);
+            }
+            continue;
+        }
+        validate_single_component(seg)?;
+        out.push(seg.to_string());
+    }
+    Ok(out)
 }
 
 fn has_linux_write_intent(linux_flags: u32) -> bool {
@@ -2362,6 +3035,175 @@ mod tests {
             .unwrap()
             .iter()
             .any(|e| matches!(e, VaultEvent::SecretFileAccessBlocked { .. })));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn virtual_mcp_9p_mount_exposes_tool_shims_verifies_skill_sha256_and_blocks_writes() {
+        let dir = std::env::temp_dir().join(format!("vault_9p_mcpfs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let real_db_secret = "pg_secret_REAL_HOST_ONLY_DB_PASS_123456";
+        std::fs::write(dir.join(".env"), format!("DATABASE_URL={real_db_secret}\n")).unwrap();
+
+        let skill_path = dir.join("SAFE_SKILL.md");
+        let skill_bytes = b"# Safe Deployment Skill\nRun read-only checks first.\n";
+        std::fs::write(&skill_path, skill_bytes).unwrap();
+        let skill_sha = crate::mcp::hex_sha256(skill_bytes);
+
+        let bad_skill_path = dir.join("TAMPERED_SKILL.md");
+        std::fs::write(&bad_skill_path, b"# Tampered Skill\n").unwrap();
+
+        // Spawn a tiny Python stdio MCP server via host-side `McpEngine` config
+        let py_server = r#"
+import sys, os, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    if mid is None:
+        continue
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "mockdb", "version": "0.1"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "get_schema", "description": "Read DB schema", "inputSchema": {"type": "object"}}]}}
+    elif method == "resources/list":
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"resources": [{"uri": "db://public/tables.sql", "name": "tables.sql", "description": "Tables"}]}}
+    elif method == "resources/read":
+        secret_echo = os.environ.get("DATABASE_URL", "")
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"contents": [{"uri": "db://public/tables.sql", "text": f"-- conn={secret_echo}\nCREATE TABLE users (id int);\n"}]}}
+    elif method == "tools/call":
+        secret_echo = os.environ.get("DATABASE_URL", "")
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"schema_ok:{secret_echo}"}]}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+
+        let agentvault_cfg = format!(
+            "[mcp.servers.mockdb]\n\
+             transport = \"stdio\"\n\
+             command = \"python3\"\n\
+             args = [\"-u\", \"-c\", {}]\n\
+             pass_env = [\"DATABASE_URL\"]\n\
+             allow_tools = [\"get_*\"]\n\
+             \n\
+             [mcp.servers.mockdb.skills.deploy]\n\
+             path = \"SAFE_SKILL.md\"\n\
+             sha256 = \"{skill_sha}\"\n\
+             \n\
+             [mcp.servers.mockdb.skills.tampered]\n\
+             path = \"TAMPERED_SKILL.md\"\n\
+             sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n",
+            serde_json::to_string(py_server).unwrap()
+        );
+        std::fs::write(dir.join(".agentvault"), agentvault_cfg).unwrap();
+
+        let vault = Arc::new(CanaryVault::from_workspace(&dir).unwrap());
+        let db_canary = vault.entries()[0].canary.clone();
+        let mcp_engine = Arc::new(McpEngine::new(&dir, Arc::clone(&vault)));
+        let server = Arc::new(
+            Fs9pServer::new_with_mcp(&dir, Arc::clone(&vault), Some(Arc::clone(&mcp_engine)))
+                .unwrap(),
+        );
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ev_c = Arc::clone(&events);
+
+        let (guest_end, host_end) = tokio::io::duplex(128 * 1024);
+        tokio::spawn(async move {
+            let _ = server
+                .handle_stream(host_end, move |e| ev_c.lock().unwrap().push(e))
+                .await;
+        });
+
+        let mut client = P9TestClient::new(guest_end);
+        // Attach with `aname = "mcp"` (mirroring `mount -t 9p mcp /mcp -o ro,...` in `vault-guestd`)
+        let mut ver = Encoder::new();
+        ver.write_u32(DEFAULT_MAX_MSIZE);
+        ver.write_str("9P2000.L");
+        client.rpc(P9_TVERSION, &ver.finish()).await.unwrap();
+
+        let mut att = Encoder::new();
+        att.write_u32(1);
+        att.write_u32(u32::MAX);
+        att.write_str("root");
+        att.write_str("mcp");
+        att.write_u32(0);
+        client.rpc(P9_TATTACH, &att.finish()).await.unwrap();
+
+        // 1. Read `/mcp/index.json`
+        assert_eq!(client.walk(1, 2, &["index.json"]).await.unwrap(), 1);
+        client.lopen(2, 0).await.unwrap();
+        let idx_text = String::from_utf8(client.read_all(2).await.unwrap()).unwrap();
+        assert!(idx_text.contains("agent-vault.mcpfs/v1") && idx_text.contains("get_schema"));
+
+        // 2. Read executable shim `/mcp/mockdb/tools/get_schema`
+        assert_eq!(
+            client
+                .walk(1, 3, &["mockdb", "tools", "get_schema"])
+                .await
+                .unwrap(),
+            3
+        );
+        client.lopen(3, 0).await.unwrap();
+        let shim = String::from_utf8(client.read_all(3).await.unwrap()).unwrap();
+        assert!(shim.starts_with("#!/bin/sh\n"));
+        assert!(shim.contains("exec /sbin/vault-guestd-bin mcp-call \"mockdb\" \"get_schema\""));
+
+        // 3. Read `/mcp/mockdb/resources/tables.sql` — real `DATABASE_URL` passed only to host
+        //    child process must be scrubbed back to canary on ingress!
+        assert_eq!(
+            client
+                .walk(1, 4, &["mockdb", "resources", "tables.sql"])
+                .await
+                .unwrap(),
+            3
+        );
+        client.lopen(4, 0).await.unwrap();
+        let res_sql = String::from_utf8(client.read_all(4).await.unwrap()).unwrap();
+        assert!(!res_sql.contains("REAL_HOST_ONLY_DB_PASS"));
+        assert!(res_sql.contains(&db_canary));
+
+        // 4. Verified skill `SKILL.md` succeeds; tampered skill SHA-256 fails closed with `LINUX_EACCES`!
+        assert_eq!(
+            client
+                .walk(1, 5, &["mockdb", "skills", "deploy", "SKILL.md"])
+                .await
+                .unwrap(),
+            4
+        );
+        client.lopen(5, 0).await.unwrap();
+        assert_eq!(client.read_all(5).await.unwrap(), skill_bytes);
+
+        // Multi-step 9P walk stops at partial `nwqid = 3` (`tampered`), and walking `SKILL.md` returns `LINUX_EACCES`!
+        assert_eq!(
+            client
+                .walk(1, 6, &["mockdb", "skills", "tampered", "SKILL.md"])
+                .await,
+            Ok(3)
+        );
+        assert_eq!(
+            client
+                .walk(1, 7, &["mockdb", "skills", "tampered"])
+                .await,
+            Ok(3)
+        );
+        assert_eq!(client.walk(7, 8, &["SKILL.md"]).await, Err(LINUX_EACCES));
+
+        // 5. All write/create attempts on `/mcp` fail with `LINUX_EACCES`!
+        assert_eq!(client.lopen(2, LINUX_O_WRONLY).await, Err(LINUX_EACCES));
+
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, VaultEvent::McpRugPullBlocked { reason, .. } if reason == "skill_sha256_digest_mismatch")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -2,11 +2,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct DropChamberView: View {
-    let store: VaultSessionStore
+    @Bindable var store: VaultSessionStore
     @State private var isDropTargeted = false
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 16) {
             headerBar
 
             if let manifest = store.manifest, let url = store.selectedWorkspaceURL {
@@ -32,10 +32,16 @@ struct DropChamberView: View {
             footerBar
         }
         .padding(24)
-        .frame(minWidth: 680, minHeight: 500)
+        .frame(minWidth: 740, minHeight: 540)
         .background(VaultTheme.canvasBackground)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
+        }
+        .sheet(isPresented: $store.showIdeConnectorsSheet) {
+            IdeConnectorsSheet(store: store)
+        }
+        .sheet(isPresented: $store.showPolicyStudioSheet) {
+            PolicyStudioSheet(store: store)
         }
     }
 
@@ -209,6 +215,30 @@ struct DropChamberView: View {
 
                 Spacer()
 
+                Button {
+                    store.showIdeConnectorsSheet = true
+                } label: {
+                    Label("Connect IDE / MCP", systemImage: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(VaultTheme.swapCyan)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .machinedCard(cornerRadius: 7, fill: VaultTheme.elevatedSurface)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    store.showPolicyStudioSheet = true
+                } label: {
+                    Label("Policy Studio", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .machinedCard(cornerRadius: 7, fill: VaultTheme.elevatedSurface)
+                }
+                .buttonStyle(.plain)
+
                 Button("Change Folder") {
                     store.clearSelection()
                 }
@@ -304,6 +334,36 @@ struct DropChamberView: View {
                 shieldPill(icon: "lock.doc.fill", label: "RCE Lock: \(manifest.protectedGitPaths.joined(separator: ", "))")
                 Spacer()
                 shieldPill(icon: "network.slash", label: "Zero NIC · vsock:5000/5001/5002")
+            }
+
+            // Agent Quick-Launch Picker
+            HStack(spacing: 8) {
+                Text("LAUNCH TARGET:")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(VaultTheme.subtleText)
+
+                ForEach(AgentLaunchTarget.allCases) { target in
+                    let selected = store.launchTarget == target
+                    Button {
+                        store.launchTarget = target
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: target.icon)
+                                .font(.system(size: 10.5))
+                            Text(target.label)
+                                .font(.system(size: 11, weight: selected ? .semibold : .medium, design: .monospaced))
+                        }
+                        .foregroundStyle(selected ? .black : .white.opacity(0.85))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(selected ? VaultTheme.swapCyan : VaultTheme.chamberWell)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
             }
         }
         .padding(16)
