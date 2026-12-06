@@ -643,19 +643,17 @@ fn merge_mcp_json_file(
 }
 
 fn claude_desktop_config_path() -> PathBuf {
-    #[cfg(target_vendor = "apple")]
-    {
-        return home_dir_path()
-            .join("Library/Application Support/Claude/claude_desktop_config.json");
-    }
-    #[cfg(windows)]
-    {
+    if cfg!(target_vendor = "apple") {
+        home_dir_path().join("Library/Application Support/Claude/claude_desktop_config.json")
+    } else if cfg!(windows) {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join("Claude").join("claude_desktop_config.json");
+            PathBuf::from(appdata).join("Claude").join("claude_desktop_config.json")
+        } else {
+            home_dir_path().join("AppData/Roaming/Claude/claude_desktop_config.json")
         }
+    } else {
+        home_dir_path().join(".config/Claude/claude_desktop_config.json")
     }
-    #[allow(unreachable_code)]
-    home_dir_path().join(".config/Claude/claude_desktop_config.json")
 }
 
 fn home_dir_path() -> PathBuf {

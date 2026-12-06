@@ -252,6 +252,9 @@ mod linux_runtime {
 
     const GUEST_MCP_SOCK_PATH: &str = "/tmp/.agent-vault-mcp.sock";
 
+    type PendingMcpMap = Arc<Mutex<HashMap<u64, mpsc::Sender<(u8, Vec<u8>)>>>>;
+    type ExecStdinMap = Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<u8>>>>>;
+
     const VIRTSERIAL_MUX_PORT_NAME: &str = "agent-vault.mux";
     const MUX_MAGIC: [u8; 4] = *b"AVMX";
     const MUX_HEADER_LEN: usize = 17;
@@ -612,13 +615,13 @@ mod linux_runtime {
     ) -> io::Result<()> {
         let mut guard = writer
             .lock()
-            .map_err(|_| io::Error::new(io::ErrorKind::Other, "poisoned ctrl writer"))?;
+            .map_err(|_| io::Error::other("poisoned ctrl writer"))?;
         write_frame(&mut *guard, kind, payload)
     }
 
     fn start_guest_mcp_bridge(
         ctrl_writer: Arc<Mutex<std::fs::File>>,
-        pending_mcp: Arc<Mutex<HashMap<u64, mpsc::Sender<(u8, Vec<u8>)>>>>,
+        pending_mcp: PendingMcpMap,
     ) -> io::Result<()> {
         let _ = std::fs::remove_file(GUEST_MCP_SOCK_PATH);
         let listener = UnixListener::bind(GUEST_MCP_SOCK_PATH)?;
@@ -749,7 +752,7 @@ mod linux_runtime {
     fn spawn_structured_exec(
         payload: Vec<u8>,
         ctrl_writer: Arc<Mutex<std::fs::File>>,
-        exec_stdins: Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<u8>>>>>,
+        exec_stdins: ExecStdinMap,
     ) {
         if payload.len() < 18 {
             return;
@@ -931,10 +934,7 @@ mod linux_runtime {
         });
     }
 
-    fn forward_exec_stdin(
-        payload: &[u8],
-        exec_stdins: &Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<u8>>>>>,
-    ) {
+    fn forward_exec_stdin(payload: &[u8], exec_stdins: &ExecStdinMap) {
         if payload.len() < 8 {
             return;
         }
@@ -1070,10 +1070,8 @@ mod linux_runtime {
         );
         let mut ctrl_read = connect_vsock(HOST_CID, PORT_CONTROL_PTY)?;
         let ctrl_writer = Arc::new(Mutex::new(ctrl_read.try_clone()?));
-        let pending_mcp: Arc<Mutex<HashMap<u64, mpsc::Sender<(u8, Vec<u8>)>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let exec_stdins: Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<u8>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending_mcp: PendingMcpMap = Arc::new(Mutex::new(HashMap::new()));
+        let exec_stdins: ExecStdinMap = Arc::new(Mutex::new(HashMap::new()));
 
         // 1. Wait for HostBootstrap carrying optional command + ephemeral Root CA PEM
         let (kind, boot_bytes) = read_frame(&mut ctrl_read)?;
@@ -1249,7 +1247,8 @@ mod linux_runtime {
             while let Ok((fkind, payload)) = read_frame(&mut ctrl_read) {
                 match fkind {
                     FrameType::PtyStdin => {
-                        if pty_writer.write_all(&payload).is_err() {
+                        let res = pty_writer.write_all(&payload);
+                        if res.is_err() {
                             break;
                         }
                     }

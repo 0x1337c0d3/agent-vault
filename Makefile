@@ -257,6 +257,9 @@ check:
 
 lint:
 	cargo clippy --workspace --all-targets -- -D warnings
+	@if rustup target list --installed 2>/dev/null | grep -q "^$(GUEST_RUST_TARGET)$$"; then \
+		cargo clippy -p vault-guestd --target "$(GUEST_RUST_TARGET)" --all-targets -- -D warnings; \
+	fi
 
 clippy: lint
 
