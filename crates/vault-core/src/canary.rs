@@ -1733,7 +1733,7 @@ mod tests {
             } => {
                 assert_eq!(
                     std::str::from_utf8(&output).unwrap(),
-                    format!("Bearer {}", &*ant.real_value)
+                    format!("Bearer {}", ant.real_value.as_str())
                 );
                 assert_eq!(output.len(), auth_hdr.len());
                 assert_eq!(swapped_keys, vec!["ANTHROPIC_API_KEY".to_string()]);
@@ -1801,7 +1801,7 @@ mod tests {
             EgressDecision::Swapped { output, .. } => {
                 assert_eq!(
                     std::str::from_utf8(&output).unwrap(),
-                    format!("Bearer {}", &*entry.real_value)
+                    format!("Bearer {}", entry.real_value.as_str())
                 );
             }
             other => panic!("expected Swapped after JIT approval, got {other:?}"),
@@ -1840,7 +1840,7 @@ mod tests {
                 output,
                 swapped_keys,
             } => {
-                assert_eq!(&*output, b"Authorization: Bearer REAL_PREFIX_1234_EXTENDED");
+                assert_eq!(output.as_slice(), b"Authorization: Bearer REAL_PREFIX_1234_EXTENDED");
                 assert_eq!(swapped_keys, vec!["LONG_TOKEN".to_string()]);
             }
             other => panic!("expected LeftmostLongest full swap, got {other:?}"),

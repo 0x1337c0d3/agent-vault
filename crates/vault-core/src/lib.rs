@@ -1100,7 +1100,7 @@ mod tests {
 
         assert!(saw_vsock_closed);
         assert!(saw_escape_filtered);
-        assert_eq!(&*PTY_CAPTURE.lock().unwrap(), b"prompt$ ls -la\r\n");
+        assert_eq!(PTY_CAPTURE.lock().unwrap().as_slice(), b"prompt$ ls -la\r\n");
 
         unsafe { vault_session_destroy(session) };
         let _ = std::fs::remove_dir_all(&tmp_dir);
