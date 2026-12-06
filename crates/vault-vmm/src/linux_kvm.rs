@@ -72,9 +72,8 @@ pub fn build_firecracker_config(spec: &VmLaunchSpec, uds_base_path: &Path) -> Fi
     } else {
         "ttyS0"
     };
-    let boot_args = format!(
-        "console={console} quiet reboot=k panic=1 pci=off init=/sbin/vault-guestd"
-    );
+    let boot_args =
+        format!("console={console} quiet reboot=k panic=1 pci=off init=/sbin/vault-guestd");
 
     let mut drives = Vec::new();
     if let Some(ref tools_img) = spec.tools_disk_path {
@@ -197,23 +196,36 @@ pub fn launch_firecracker(
     }
 
     let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let cleanup_dir = run_dir.clone();
     rt.spawn(async move {
         tokio::select! {
             _ = child.wait() => {}
             _ = kill_rx => {
-                let _ = child.kill().await;
+                // Give Firecracker up to 300ms to finish `RB_POWER_OFF` & flush virtio-blk before SIGKILL
+                if tokio::time::timeout(std::time::Duration::from_millis(300), child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
             }
         }
         for t in listener_tasks {
             t.abort();
         }
         let _ = std::fs::remove_dir_all(&cleanup_dir);
+        let _ = done_tx.send(());
     });
 
-    Ok(RunningVm::new(VmmBackendKind::LinuxFirecrackerKvm, move || {
-        let _ = kill_tx.send(());
-    }))
+    Ok(RunningVm::new(
+        VmmBackendKind::LinuxFirecrackerKvm,
+        move || {
+            let _ = kill_tx.send(());
+            let _ = done_rx.recv_timeout(std::time::Duration::from_millis(1500));
+        },
+    ))
 }
 
 #[cfg(unix)]

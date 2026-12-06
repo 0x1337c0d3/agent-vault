@@ -152,7 +152,20 @@ pub fn should_eval_via_shell(exec_args: &[String]) -> bool {
         ch.is_whitespace()
             || matches!(
                 ch,
-                '|' | '&' | ';' | '<' | '>' | '$' | '*' | '?' | '(' | ')' | '\'' | '"' | '`' | '~' | '='
+                '|' | '&'
+                    | ';'
+                    | '<'
+                    | '>'
+                    | '$'
+                    | '*'
+                    | '?'
+                    | '('
+                    | ')'
+                    | '\''
+                    | '"'
+                    | '`'
+                    | '~'
+                    | '='
             )
     })
 }
@@ -176,11 +189,7 @@ pub fn render_gitconfig() -> String {
 
 /// Installs the ephemeral session Root CA PEM into both the standalone PEM path
 /// (used by Node.js `NODE_EXTRA_CA_CERTS`) and appends it to the system CA bundle.
-pub fn install_ca_trust_at(
-    ca_pem: &str,
-    cert_path: &Path,
-    bundle_path: &Path,
-) -> io::Result<()> {
+pub fn install_ca_trust_at(ca_pem: &str, cert_path: &Path, bundle_path: &Path) -> io::Result<()> {
     if let Some(parent) = cert_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -227,10 +236,16 @@ pub fn standard_guest_env() -> Vec<(&'static str, &'static str)> {
         ("no_proxy", "127.0.0.1,localhost"),
         ("NPM_CONFIG_PREFIX", "/opt/agent-tools"),
         ("PYTHONUSERBASE", "/opt/agent-tools"),
-        ("NODE_COMPILE_CACHE", "/opt/agent-tools/root-state/node-compile-cache"),
+        (
+            "NODE_COMPILE_CACHE",
+            "/opt/agent-tools/root-state/node-compile-cache",
+        ),
         ("DISABLE_TELEMETRY", "1"),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-        ("PATH", "/opt/agent-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+        (
+            "PATH",
+            "/opt/agent-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        ),
         ("TERM", "xterm-256color"),
         ("COLORTERM", "truecolor"),
     ]
@@ -291,7 +306,8 @@ mod linux_runtime {
 
         fn open_stream(self: &Arc<Self>, port: u32) -> io::Result<std::fs::File> {
             let mut pair = [-1i32; 2];
-            let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()) };
+            let rc =
+                unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()) };
             if rc < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -417,17 +433,16 @@ mod linux_runtime {
 
                         match cmd {
                             MUX_CMD_DATA => {
-                                let target = mux_rx
-                                    .streams
-                                    .lock()
-                                    .ok()
-                                    .and_then(|map| map.get(&stream_id).and_then(|f| f.try_clone().ok()));
+                                let target = mux_rx.streams.lock().ok().and_then(|map| {
+                                    map.get(&stream_id).and_then(|f| f.try_clone().ok())
+                                });
                                 if let Some(mut stream_file) = target {
                                     if stream_file.write_all(&payload).is_err() {
                                         if let Ok(mut map) = mux_rx.streams.lock() {
                                             map.remove(&stream_id);
                                         }
-                                        let _ = mux_rx.send_frame(MUX_CMD_FIN, stream_id, port, &[]);
+                                        let _ =
+                                            mux_rx.send_frame(MUX_CMD_FIN, stream_id, port, &[]);
                                     }
                                 } else {
                                     let _ = mux_rx.send_frame(MUX_CMD_FIN, stream_id, port, &[]);
@@ -437,7 +452,10 @@ mod linux_runtime {
                                 if let Ok(mut map) = mux_rx.streams.lock() {
                                     if let Some(stream_file) = map.remove(&stream_id) {
                                         unsafe {
-                                            let _ = libc::shutdown(stream_file.as_raw_fd(), libc::SHUT_WR);
+                                            let _ = libc::shutdown(
+                                                stream_file.as_raw_fd(),
+                                                libc::SHUT_WR,
+                                            );
                                         }
                                     }
                                 }
@@ -713,7 +731,9 @@ mod linux_runtime {
             return 1;
         };
         let bytes = wire_json.as_bytes();
-        if stream.write_all(&(bytes.len() as u32).to_be_bytes()).is_err()
+        if stream
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .is_err()
             || stream.write_all(bytes).is_err()
             || stream.flush().is_err()
         {
@@ -784,7 +804,6 @@ mod linux_runtime {
         };
 
         std::thread::spawn(move || {
-
             let shell = if Path::new("/bin/bash").exists() {
                 "/bin/bash"
             } else {
@@ -926,6 +945,12 @@ mod linux_runtime {
             let _ = t_out.join();
             let _ = t_err.join();
 
+            // Flush any persistent `/opt/agent-tools` writes to `/dev/vda` before signaling exit
+            // so host one-shot `exec` wrappers never tear down the VMM with dirty ext4 extents.
+            unsafe {
+                libc::sync();
+            }
+
             let mut exit_frame = [0u8; 13];
             exit_frame[0..8].copy_from_slice(&req_id.to_be_bytes());
             exit_frame[8..12].copy_from_slice(&exit_code.to_be_bytes());
@@ -1021,6 +1046,37 @@ mod linux_runtime {
         pairs
     }
 
+    /// Cleans up half-installed binaries on `/opt/agent-tools` if a previous microVM session
+    /// was killed mid-install (detected via `.installing-<tool>` sentinel files), allowing the
+    /// `/usr/local/bin/<tool>` bootstrap shim to cleanly reinstall on next launch.
+    fn repair_interrupted_agent_tools() {
+        let Ok(entries) = std::fs::read_dir("/opt/agent-tools") else {
+            return;
+        };
+        let mut repaired = false;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if let Some(tool) = name_str.strip_prefix(".installing-") {
+                if !tool.is_empty() && !tool.contains('/') {
+                    let _ = std::fs::remove_file(Path::new("/opt/agent-tools/bin").join(tool));
+                    if tool == "agy" {
+                        let _ = std::fs::remove_file("/opt/agent-tools/bin/antigravity");
+                    }
+                    let _ = std::fs::remove_file(entry.path());
+                    repaired = true;
+                }
+            }
+        }
+        if repaired {
+            unsafe {
+                libc::sync();
+            }
+        }
+    }
+
     /// Symlinks agent state & credential directories (`/root/.claude`, `/root/.gemini`,
     /// `/root/.codex`, `/root/.config/opencode`, `/root/.local/share/opencode`) onto the
     /// persistent `/opt/agent-tools` volume so logins & preferences survive across microVM sessions.
@@ -1055,7 +1111,8 @@ mod linux_runtime {
 
         let persistent_json = persistent_home.join(".claude.json");
         let root_json = Path::new("/root/.claude.json");
-        if persistent_json.exists() && !root_json.exists() && root_json.symlink_metadata().is_err() {
+        if persistent_json.exists() && !root_json.exists() && root_json.symlink_metadata().is_err()
+        {
             let _ = std::os::unix::fs::symlink(&persistent_json, root_json);
         } else if !persistent_json.exists() && !root_json.exists() {
             let _ = std::fs::write(&persistent_json, "{}\n");
@@ -1095,6 +1152,7 @@ mod linux_runtime {
 
         // 3. Mount persistent `/opt/agent-tools` sparse disk (`/dev/vda`), `/work`, and `/mcp` 9P shares
         let _ = mount_persistent_tools_volume();
+        repair_interrupted_agent_tools();
         persist_claude_state_on_tools_disk();
         if let Err(err) = mount_workspace_9p() {
             eprintln!("vault-guestd: /work 9p mount failed: {err}");
@@ -1214,8 +1272,7 @@ mod linux_runtime {
                 let msg = format!("agent-vault: {prog}: {err}\r\n");
                 let _ = write_frame_locked(&ctrl_writer, FrameType::GuestReady, b"ready");
                 let _ = write_frame_locked(&ctrl_writer, FrameType::PtyStdout, msg.as_bytes());
-                let _ =
-                    write_frame_locked(&ctrl_writer, FrameType::PtyExit, &127i32.to_be_bytes());
+                let _ = write_frame_locked(&ctrl_writer, FrameType::PtyExit, &127i32.to_be_bytes());
                 drop(ctrl_writer);
                 shutdown_guest_if_pid1();
                 return Ok(());
@@ -1241,6 +1298,7 @@ mod linux_runtime {
             }
         });
 
+        let child_pgid = child.id() as libc::pid_t;
         let raw_master = pty_writer.try_clone()?.into_raw_fd();
         let ctrl_write_in = Arc::clone(&ctrl_writer);
         std::thread::spawn(move || {
@@ -1280,10 +1338,20 @@ mod linux_runtime {
                     _ => {}
                 }
             }
+            // If host closed `vsock:5002`, signal the foreground session so `child.wait()` wakes
+            // and `shutdown_guest_if_pid1()` cleanly unmounts `/opt/agent-tools`.
+            if child_pgid > 1 {
+                unsafe {
+                    let _ = libc::kill(-child_pgid, libc::SIGHUP);
+                }
+            }
         });
 
         let status = child.wait()?;
         let _ = out_thread.join();
+        unsafe {
+            libc::sync();
+        }
         let code = status.code().unwrap_or(0);
         let _ = write_frame_locked(&ctrl_writer, FrameType::PtyExit, &code.to_be_bytes());
         drop(ctrl_writer);
@@ -1387,7 +1455,11 @@ mod tests {
         let cert_path = dir.join("certs/agent-vault-ca.pem");
         let bundle_path = dir.join("certs/ca-certificates.crt");
         std::fs::create_dir_all(cert_path.parent().unwrap()).unwrap();
-        std::fs::write(&bundle_path, "-----BEGIN CERTIFICATE-----\nEXISTING\n-----END CERTIFICATE-----\n").unwrap();
+        std::fs::write(
+            &bundle_path,
+            "-----BEGIN CERTIFICATE-----\nEXISTING\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
 
         let pem = "-----BEGIN CERTIFICATE-----\nSESSIONCA123\n-----END CERTIFICATE-----";
         install_ca_trust_at(pem, &cert_path, &bundle_path).unwrap();
@@ -1435,7 +1507,8 @@ mod tests {
         assert!(empty_args.is_empty());
         assert!(plain_pem.contains("XYZ"));
 
-        let multiline = b"#AV_CMD\0ls -la\npwd\n-----BEGIN CERTIFICATE-----\nMII\n-----END CERTIFICATE-----\n";
+        let multiline =
+            b"#AV_CMD\0ls -la\npwd\n-----BEGIN CERTIFICATE-----\nMII\n-----END CERTIFICATE-----\n";
         let (ml_args, ml_pem) = parse_bootstrap_payload(multiline);
         assert_eq!(ml_args, vec!["ls -la\npwd"]);
         assert!(ml_pem.starts_with("-----BEGIN CERTIFICATE-----"));
@@ -1443,6 +1516,9 @@ mod tests {
         assert!(should_eval_via_shell(&["ls -l".to_string()]));
         assert!(should_eval_via_shell(&["git status && pwd".to_string()]));
         assert!(!should_eval_via_shell(&["claude".to_string()]));
-        assert!(!should_eval_via_shell(&["ls".to_string(), "-l".to_string()]));
+        assert!(!should_eval_via_shell(&[
+            "ls".to_string(),
+            "-l".to_string()
+        ]));
     }
 }

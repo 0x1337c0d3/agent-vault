@@ -707,18 +707,27 @@ pub fn launch_whpx_qemu(
     let mux_task = spawn_virtserial_mux_bridge(mux_stream, Arc::clone(&session));
 
     let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
     rt.spawn(async move {
         tokio::select! {
             _ = child.wait() => {}
             _ = kill_rx => {
-                let _ = child.kill().await;
+                if tokio::time::timeout(Duration::from_millis(300), child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
             }
         }
         mux_task.abort();
+        let _ = done_tx.send(());
     });
 
     Ok(RunningVm::new(VmmBackendKind::WindowsQemuWhpx, move || {
         let _ = kill_tx.send(());
+        let _ = done_rx.recv_timeout(Duration::from_millis(1500));
     }))
 }
 
@@ -863,7 +872,10 @@ mod win_hcs_native {
     unsafe impl Sync for HcsApi {}
 
     fn to_wide_nul(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     unsafe fn take_hcs_pwstr(ptr_w: *mut u16) -> Option<String> {
@@ -1049,8 +1061,7 @@ mod win_hcs_native {
                 return None;
             }
             let op = HcsOperationGuard::new(self.api).ok()?;
-            let hr =
-                unsafe { (self.api.get_compute_system_properties)(sys, op.op, ptr::null()) };
+            let hr = unsafe { (self.api.get_compute_system_properties)(sys, op.op, ptr::null()) };
             let doc = op.wait("HcsGetComputeSystemProperties", hr).ok()??;
             let parsed: HcsSystemPropertiesDoc = serde_json::from_str(&doc).ok()?;
             HvGuid::parse(parsed.runtime_id.as_deref()?)
@@ -1303,8 +1314,8 @@ mod win_hcs_native {
         let runtime_guid = sys_handle.query_runtime_id();
         let mut listeners = Vec::with_capacity(3);
         for port in [PORT_FS_9P, PORT_PROXY, PORT_CONTROL_PTY] {
-            let (sock, bound_vm_guid) = bind_af_hyperv_listener(port, runtime_guid)
-                .map_err(VmmError::HypervisorStart)?;
+            let (sock, bound_vm_guid) =
+                bind_af_hyperv_listener(port, runtime_guid).map_err(VmmError::HypervisorStart)?;
             on_boot_log(format!(
                 "[vmm-hcs] Bound AF_HYPERV vsock:{port} (VmId={bound_vm_guid})\n"
             ));

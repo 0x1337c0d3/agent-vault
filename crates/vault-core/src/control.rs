@@ -179,11 +179,15 @@ impl EphemeralSessionCa {
 #[derive(Debug)]
 pub enum OutboundPtyCommand {
     Stdin(Vec<u8>),
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     RawFrame {
         kind: ControlFrameType,
         payload: Vec<u8>,
     },
+    Close,
 }
 
 #[derive(Debug, Clone)]
@@ -279,6 +283,28 @@ impl ControlHub {
             }
         }
         true
+    }
+
+    /// Signals EOF on the outbound `vsock:5002` control stream so `vault-guestd` exits its
+    /// `--mcp-idle` or PTY loop and runs `sync()` + `umount("/opt/agent-tools")` + `RB_POWER_OFF`.
+    pub async fn close_stream(&self) {
+        let sender = self.tx.lock().await.take();
+        if let Some(tx) = sender {
+            let _ = tx.send(OutboundPtyCommand::Close);
+        }
+    }
+
+    /// Waits up to `timeout` for the `vsock:5002` control stream to close after guest power-off.
+    pub async fn wait_closed(&self, timeout: Duration) {
+        let mut ready = self.ready_rx.clone();
+        let _ = tokio::time::timeout(timeout, async {
+            while *ready.borrow() {
+                if ready.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
     }
 
     /// Executes a non-interactive shell command inside the warm microVM over `vsock:5002`,
@@ -592,6 +618,10 @@ impl ControlHub {
                     OutboundPtyCommand::RawFrame { kind, payload } => {
                         write_frame_async(&mut writer, kind, &payload).await
                     }
+                    OutboundPtyCommand::Close => {
+                        let _ = writer.shutdown().await;
+                        break;
+                    }
                 };
                 if res.is_err() {
                     break;
@@ -638,7 +668,8 @@ impl ControlHub {
                     } else if let Ok(mut pending) = self.pending_execs.lock() {
                         if let Some(slot) = pending.get_mut(&req_id) {
                             let avail = MAX_EXEC_CAPTURE_BYTES.saturating_sub(slot.stdout.len());
-                            slot.stdout.extend_from_slice(&chunk[..chunk.len().min(avail)]);
+                            slot.stdout
+                                .extend_from_slice(&chunk[..chunk.len().min(avail)]);
                         }
                     }
                 }
@@ -655,7 +686,8 @@ impl ControlHub {
                     } else if let Ok(mut pending) = self.pending_execs.lock() {
                         if let Some(slot) = pending.get_mut(&req_id) {
                             let avail = MAX_EXEC_CAPTURE_BYTES.saturating_sub(slot.stderr.len());
-                            slot.stderr.extend_from_slice(&chunk[..chunk.len().min(avail)]);
+                            slot.stderr
+                                .extend_from_slice(&chunk[..chunk.len().min(avail)]);
                         }
                     }
                 }
@@ -694,31 +726,31 @@ impl ControlHub {
                     let ev_cb = Arc::clone(&emit_event);
 
                     tokio::spawn(async move {
-                        let (ok_byte, out_bytes) = match (
-                            mcp_opt,
-                            serde_json::from_slice::<GuestMcpCallWire>(&body),
-                        ) {
-                            (Some(mcp), Ok(call)) => {
-                                match mcp
-                                    .call_upstream_tool(
-                                        "outbound_9p",
-                                        &call.server,
-                                        &call.tool,
-                                        call.arguments,
-                                        &*ev_cb,
-                                    )
-                                    .await
-                                {
-                                    Ok(res_val) => {
-                                        let rendered = extract_mcp_result_text(&res_val);
-                                        (1u8, rendered.into_bytes())
+                        let (ok_byte, out_bytes) =
+                            match (mcp_opt, serde_json::from_slice::<GuestMcpCallWire>(&body)) {
+                                (Some(mcp), Ok(call)) => {
+                                    match mcp
+                                        .call_upstream_tool(
+                                            "outbound_9p",
+                                            &call.server,
+                                            &call.tool,
+                                            call.arguments,
+                                            &*ev_cb,
+                                        )
+                                        .await
+                                    {
+                                        Ok(res_val) => {
+                                            let rendered = extract_mcp_result_text(&res_val);
+                                            (1u8, rendered.into_bytes())
+                                        }
+                                        Err(err) => (0u8, err.message().into_bytes()),
                                     }
-                                    Err(err) => (0u8, err.message().into_bytes()),
                                 }
-                            }
-                            (None, _) => (0u8, b"MCP broker not configured".to_vec()),
-                            (_, Err(e)) => (0u8, format!("invalid MCP call JSON: {e}").into_bytes()),
-                        };
+                                (None, _) => (0u8, b"MCP broker not configured".to_vec()),
+                                (_, Err(e)) => {
+                                    (0u8, format!("invalid MCP call JSON: {e}").into_bytes())
+                                }
+                            };
 
                         let mut resp_payload = Vec::with_capacity(9 + out_bytes.len());
                         resp_payload.extend_from_slice(&req_id.to_be_bytes());
@@ -804,10 +836,15 @@ mod tests {
 
     #[tokio::test]
     async fn stream_stdio_exec_pipes_stdin_and_scrubs_secrets_or_passes_raw_binary() {
-        let dir = std::env::temp_dir().join(format!("vault_ctrl_stdio_test_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("vault_ctrl_stdio_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(".env"), "OPENAI_API_KEY=sk-live-supersecret-9999\n").unwrap();
+        std::fs::write(
+            dir.join(".env"),
+            "OPENAI_API_KEY=sk-live-supersecret-9999\n",
+        )
+        .unwrap();
         let vault = Arc::new(CanaryVault::from_workspace(&dir).unwrap());
         let canary =
             String::from_utf8(vault.redact_ingress_bytes(b"sk-live-supersecret-9999")).unwrap();
@@ -919,5 +956,41 @@ mod tests {
 
         guest_task.await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn close_stream_sends_eof_and_unblocks_wait_closed() {
+        let hub = Arc::new(ControlHub::new());
+        let (host_stream, mut guest_stream) = tokio::io::duplex(16 * 1024);
+
+        let hub_bg = Arc::clone(&hub);
+        tokio::spawn(async move {
+            let _ = hub_bg
+                .handle_stream(host_stream, "FAKE-CA".into(), |_| {}, |_| {})
+                .await;
+        });
+
+        let (ready_done_tx, ready_done_rx) = oneshot::channel::<()>();
+        let guest_task = tokio::spawn(async move {
+            let (kind, _) = read_frame_async(&mut guest_stream).await.unwrap();
+            assert_eq!(kind, ControlFrameType::HostBootstrap);
+            write_frame_async(&mut guest_stream, ControlFrameType::GuestReady, b"ready")
+                .await
+                .unwrap();
+            let _ = ready_done_tx.send(());
+
+            // Wait for host `close_stream()` EOF, simulating `--mcp-idle` loop before `RB_POWER_OFF`
+            let eof = read_frame_async(&mut guest_stream).await;
+            assert!(eof.is_err());
+            drop(guest_stream);
+        });
+
+        ready_done_rx.await.unwrap();
+        // Give host reader loop a tick to process GuestReady
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        hub.close_stream().await;
+        hub.wait_closed(Duration::from_secs(2)).await;
+        guest_task.await.unwrap();
     }
 }

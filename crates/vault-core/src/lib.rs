@@ -15,14 +15,14 @@ pub mod mcp;
 pub mod proxy;
 pub mod pty_filter;
 
-use audit::{AuditLogger, resolve_audit_log_path};
+use audit::{resolve_audit_log_path, AuditLogger};
 use canary::{CanaryVault, WorkspaceManifest};
 use control::{ControlHub, EphemeralSessionCa, PORT_CONTROL_PTY, PORT_FS_9P, PORT_PROXY};
 use events::VaultEvent;
 use fs_9p::Fs9pServer;
 use mcp::{InboundMcpContext, McpEngine};
 use proxy::ProxyEngine;
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -37,9 +37,9 @@ use std::pin::Pin;
 #[cfg(unix)]
 use std::task::{Context, Poll};
 #[cfg(unix)]
-use tokio::io::ReadBuf;
-#[cfg(unix)]
 use tokio::io::unix::AsyncFd;
+#[cfg(unix)]
+use tokio::io::ReadBuf;
 
 /// Callback invoked on a background Rust thread with a UTF-8 JSON `VaultEvent`.
 pub type VaultEventCallback = Option<extern "C" fn(ctx: *mut c_void, event_json: *const c_char)>;
@@ -72,7 +72,11 @@ impl EventSink {
         }
     }
 
-    fn from_c_ffi(ctx: *mut c_void, event_cb: VaultEventCallback, pty_cb: VaultPtyOutputCallback) -> Self {
+    fn from_c_ffi(
+        ctx: *mut c_void,
+        event_cb: VaultEventCallback,
+        pty_cb: VaultPtyOutputCallback,
+    ) -> Self {
         let ctx_addr = ctx as usize;
         Self {
             event_fn: Arc::new(move |event: VaultEvent| {
@@ -312,7 +316,10 @@ impl VaultSession {
         FE: Fn(VaultEvent) + Send + Sync + 'static,
         FP: Fn(&[u8]) + Send + Sync + 'static,
     {
-        Self::with_sink(workspace_root, EventSink::from_rust(on_event, on_pty_output))
+        Self::with_sink(
+            workspace_root,
+            EventSink::from_rust(on_event, on_pty_output),
+        )
     }
 
     pub fn create(
@@ -328,10 +335,10 @@ impl VaultSession {
         let audit_logger = AuditLogger::open_default(&workspace_root).map(Arc::new);
         let sink = sink.with_audit_logger(audit_logger.clone());
 
-        let vault = Arc::new(
-            CanaryVault::from_workspace(&workspace_root)
-                .map_err(|e| format!("failed to scan workspace {}: {e}", workspace_root.display()))?,
-        );
+        let vault =
+            Arc::new(CanaryVault::from_workspace(&workspace_root).map_err(|e| {
+                format!("failed to scan workspace {}: {e}", workspace_root.display())
+            })?);
         let session_ca = Arc::new(
             EphemeralSessionCa::generate()
                 .map_err(|e| format!("failed to create session CA: {e}"))?,
@@ -524,6 +531,16 @@ impl VaultSession {
         self.control_hub.set_initial_command(args);
     }
 
+    /// Closes the outbound `vsock:5002` control stream and waits up to `grace` for `vault-guestd`
+    /// to run `sync()` + `umount2("/opt/agent-tools")` + `RB_POWER_OFF` before host VMM teardown.
+    pub fn shutdown_control(&self, grace: std::time::Duration) {
+        let rt = self.runtime_handle();
+        rt.block_on(async {
+            self.control_hub.close_stream().await;
+            self.control_hub.wait_closed(grace).await;
+        });
+    }
+
     pub fn mcp_engine(&self) -> &Arc<McpEngine> {
         &self.mcp_engine
     }
@@ -548,7 +565,8 @@ impl VaultSession {
             return true;
         }
 
-        if let Some((server, tool_name)) = self.mcp_engine.resolve_jit(request_id, allow_for_session)
+        if let Some((server, tool_name)) =
+            self.mcp_engine.resolve_jit(request_id, allow_for_session)
         {
             self.sink.emit_event(VaultEvent::McpToolJitResolved {
                 request_id,
@@ -589,7 +607,11 @@ impl VaultSession {
             let stdout = tokio::io::stdout();
             self.serve_mcp_async(stdin, stdout).await
         });
-        if res.is_ok() { 0 } else { 1 }
+        if res.is_ok() {
+            0
+        } else {
+            1
+        }
     }
 
     /// Streams bidirectional `stdin` / `stdout` to a guest command (`agent-vault exec --stdio`
@@ -966,8 +988,7 @@ pub unsafe extern "C" fn vault_install_ide_connector(
     ) else {
         return std::ptr::null_mut();
     };
-    let Ok(written) =
-        desktop::install_ide_connector_rust(target_str, Path::new(path_str), cli_str)
+    let Ok(written) = desktop::install_ide_connector_rust(target_str, Path::new(path_str), cli_str)
     else {
         return std::ptr::null_mut();
     };
@@ -1000,7 +1021,9 @@ mod tests {
 
         extern "C" fn test_event_cb(ctx: *mut c_void, event_json: *const c_char) {
             let tx = unsafe { &*(ctx as *const Mutex<mpsc::Sender<String>>) };
-            let s = unsafe { CStr::from_ptr(event_json) }.to_string_lossy().into_owned();
+            let s = unsafe { CStr::from_ptr(event_json) }
+                .to_string_lossy()
+                .into_owned();
             if let Ok(guard) = tx.lock() {
                 let _ = guard.send(s);
             }
@@ -1071,7 +1094,9 @@ mod tests {
         let ca_len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
         let mut ca_buf = vec![0u8; ca_len];
         guest_sock.read_exact(&mut ca_buf).unwrap();
-        assert!(String::from_utf8(ca_buf).unwrap().contains("BEGIN CERTIFICATE"));
+        assert!(String::from_utf8(ca_buf)
+            .unwrap()
+            .contains("BEGIN CERTIFICATE"));
 
         let malicious_pty = b"prompt$ \x1b]52;c;?\x07ls -la\r\n";
         let mut out_hdr = [0u8; 5];
@@ -1100,7 +1125,10 @@ mod tests {
 
         assert!(saw_vsock_closed);
         assert!(saw_escape_filtered);
-        assert_eq!(PTY_CAPTURE.lock().unwrap().as_slice(), b"prompt$ ls -la\r\n");
+        assert_eq!(
+            PTY_CAPTURE.lock().unwrap().as_slice(),
+            b"prompt$ ls -la\r\n"
+        );
 
         unsafe { vault_session_destroy(session) };
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -1244,7 +1272,8 @@ mod tests {
         });
 
         let mut ov = ProxyTestOverrides::default();
-        ov.dns_overrides.insert("api.github.com".to_string(), gh_addr);
+        ov.dns_overrides
+            .insert("api.github.com".to_string(), gh_addr);
         ov.dns_overrides
             .insert("api.anthropic.com".to_string(), gh_addr);
         ov.extra_upstream_root_ca = Some(up_ca.ca_cert_der().clone());
@@ -1318,7 +1347,11 @@ mod tests {
             body.len(),
             body
         );
-        tls_ant.get_mut().write_all(ant_req.as_bytes()).await.unwrap();
+        tls_ant
+            .get_mut()
+            .write_all(ant_req.as_bytes())
+            .await
+            .unwrap();
         let mut ant_resp = Vec::new();
         tls_ant.read_to_end(&mut ant_resp).await.unwrap();
         assert!(String::from_utf8_lossy(&ant_resp).contains("403 Forbidden"));

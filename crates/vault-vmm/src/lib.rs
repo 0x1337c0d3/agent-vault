@@ -73,6 +73,13 @@ impl RunningVm {
             }
         }
     }
+
+    /// Gracefully closes `vsock:5002` first so `vault-guestd` runs `sync()` + `umount("/opt/agent-tools")`
+    /// + `RB_POWER_OFF` cleanly before tearing down the host hypervisor process.
+    pub fn shutdown(&self, session: &VaultSession) {
+        session.shutdown_control(std::time::Duration::from_millis(1200));
+        self.stop();
+    }
 }
 
 impl Drop for RunningVm {
@@ -137,11 +144,8 @@ pub fn start_vm_or_loopback(
         #[cfg(target_os = "windows")]
         {
             if windows_whpx::is_hcs_available() {
-                match windows_whpx::launch_hcs(
-                    spec,
-                    Arc::clone(&session),
-                    Arc::clone(&on_boot_log),
-                ) {
+                match windows_whpx::launch_hcs(spec, Arc::clone(&session), Arc::clone(&on_boot_log))
+                {
                     Ok(vm) => return Ok(vm),
                     Err(hcs_err) => {
                         if let Some(qemu_bin) = windows_whpx::find_qemu_binary() {
@@ -321,7 +325,9 @@ mod tests {
             initramfs_path: PathBuf::from(
                 r"C:\Program Files\AgentVault\Guest\initramfs-x86_64.cpio.gz",
             ),
-            tools_disk_path: Some(PathBuf::from(r"C:\Users\dev\AppData\Local\AgentVault\tools.vhdx")),
+            tools_disk_path: Some(PathBuf::from(
+                r"C:\Users\dev\AppData\Local\AgentVault\tools.vhdx",
+            )),
             vcpu_count: 4,
             memory_mib: 4096,
         };
@@ -355,8 +361,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<windows_whpx::HvGuid>(), 16);
         assert_eq!(std::mem::size_of::<windows_whpx::SockAddrHv>(), 36);
 
-        let parsed =
-            windows_whpx::HvGuid::parse("{90db8b89-0d35-4f79-8ce9-49ea0ac8b7cd}").unwrap();
+        let parsed = windows_whpx::HvGuid::parse("{90db8b89-0d35-4f79-8ce9-49ea0ac8b7cd}").unwrap();
         assert_eq!(parsed, windows_whpx::HV_GUID_CHILDREN);
         assert_eq!(parsed.to_string(), "90db8b89-0d35-4f79-8ce9-49ea0ac8b7cd");
         assert_eq!(
@@ -385,11 +390,15 @@ mod tests {
 
     #[test]
     fn qemu_whpx_virtserial_mux_routes_control_and_9p_streams_over_single_pipe() {
-        let ws_dir = std::env::temp_dir().join(format!("vault_vmm_mux_test_{}", std::process::id()));
+        let ws_dir =
+            std::env::temp_dir().join(format!("vault_vmm_mux_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ws_dir);
         std::fs::create_dir_all(&ws_dir).unwrap();
-        std::fs::write(ws_dir.join(".env"), "OPENAI_API_KEY=sk-proj-1234567890abcdef12345678\n")
-            .unwrap();
+        std::fs::write(
+            ws_dir.join(".env"),
+            "OPENAI_API_KEY=sk-proj-1234567890abcdef12345678\n",
+        )
+        .unwrap();
 
         let pty_out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
         let pty_out_cb = Arc::clone(&pty_out);
@@ -406,14 +415,12 @@ mod tests {
         );
 
         let (mut guest_mux, host_mux) = tokio::io::duplex(256 * 1024);
-        let _mux_handle =
-            windows_whpx::spawn_virtserial_mux_bridge(host_mux, Arc::clone(&session));
+        let _mux_handle = windows_whpx::spawn_virtserial_mux_bridge(host_mux, Arc::clone(&session));
 
         let rt = session.runtime_handle();
         rt.block_on(async {
             // 1. Open stream_id=1 -> vsock:5002 (Control + PTY) and receive HostBootstrap CA PEM
-            let syn_ctrl =
-                windows_whpx::encode_mux_frame(windows_whpx::MUX_CMD_SYN, 1, 5002, &[]);
+            let syn_ctrl = windows_whpx::encode_mux_frame(windows_whpx::MUX_CMD_SYN, 1, 5002, &[]);
             guest_mux.write_all(&syn_ctrl).await.unwrap();
 
             let mut mux_hdr = [0u8; windows_whpx::MUX_HEADER_LEN];
@@ -444,12 +451,8 @@ mod tests {
             write_ctrl_frame(&mut ready_wire, 0x11, b"\x1b]52;c;?\x07mux-ok\r\n")
                 .await
                 .unwrap();
-            let data_ctrl = windows_whpx::encode_mux_frame(
-                windows_whpx::MUX_CMD_DATA,
-                1,
-                5002,
-                &ready_wire,
-            );
+            let data_ctrl =
+                windows_whpx::encode_mux_frame(windows_whpx::MUX_CMD_DATA, 1, 5002, &ready_wire);
             guest_mux.write_all(&data_ctrl).await.unwrap();
 
             // 2. Concurrently open stream_id=2 -> vsock:5000 (9P2000.L) and run Tversion handshake
@@ -496,7 +499,9 @@ mod tests {
             workspace_root: PathBuf::from("/home/dev/repo"),
             kernel_path: PathBuf::from("/usr/share/agent-vault/vmlinuz"),
             initramfs_path: PathBuf::from("/usr/share/agent-vault/initramfs.cpio.gz"),
-            tools_disk_path: Some(PathBuf::from("/home/dev/.local/share/agent-vault/tools.img")),
+            tools_disk_path: Some(PathBuf::from(
+                "/home/dev/.local/share/agent-vault/tools.img",
+            )),
             vcpu_count: 4,
             memory_mib: 4096,
         };

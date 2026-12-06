@@ -644,13 +644,28 @@ def main() -> None:
         "exec /sbin/vault-guestd-bin\n"
     ).encode("utf-8")
 
-    def make_npm_installer_script(pkg_spec: str) -> bytes:
+    def make_npm_installer_script(pkg_spec: str, bin_name: str) -> bytes:
         return (
             "#!/bin/sh\n"
             "set -e\n"
             f"echo '==> Installing {pkg_spec} into persistent /opt/agent-tools...'\n"
+            "mkdir -p /opt/agent-tools/bin\n"
+            f"STAMP=\"/opt/agent-tools/.installing-{bin_name}\"\n"
+            "OK=0\n"
+            "cleanup() {\n"
+            "    rm -rf /tmp/npm-cache\n"
+            "    if [ \"$OK\" -ne 1 ]; then\n"
+            f"        rm -f \"/opt/agent-tools/bin/{bin_name}\"\n"
+            "    fi\n"
+            "    sync\n"
+            "}\n"
+            "trap cleanup EXIT\n"
+            ": > \"$STAMP\"\n"
+            "sync\n"
             f"npm install -g --no-audit --no-fund --cache /tmp/npm-cache --prefix /opt/agent-tools {pkg_spec}\n"
-            "rm -rf /tmp/npm-cache\n"
+            "OK=1\n"
+            "rm -f \"$STAMP\"\n"
+            "sync\n"
             "echo '==> Installed!'\n"
         ).encode("utf-8")
 
@@ -658,30 +673,39 @@ def main() -> None:
         return (
             "#!/bin/sh\n"
             "set -e\n"
-            f"if [ ! -x /opt/agent-tools/bin/{bin_name} ]; then\n"
+            f"if [ -e \"/opt/agent-tools/.installing-{bin_name}\" ] || [ ! -x \"/opt/agent-tools/bin/{bin_name}\" ]; then\n"
             f"    /usr/local/bin/{installer_name}\n"
             "fi\n"
             f'exec /opt/agent-tools/bin/{bin_name} "$@"\n'
         ).encode("utf-8")
 
-    install_claude_script = make_npm_installer_script("@anthropic-ai/claude-code")
-    install_codex_script = make_npm_installer_script("@openai/codex")
-    install_opencode_script = make_npm_installer_script("opencode-ai")
+    install_claude_script = make_npm_installer_script("@anthropic-ai/claude-code", "claude")
+    install_codex_script = make_npm_installer_script("@openai/codex", "codex")
+    install_opencode_script = make_npm_installer_script("opencode-ai", "opencode")
 
     install_antigravity_script = (
         "#!/bin/sh\n"
         "set -e\n"
         "echo '==> Installing Google Antigravity CLI (agy) into persistent /opt/agent-tools...'\n"
         "mkdir -p /opt/agent-tools/bin\n"
+        "STAMP=\"/opt/agent-tools/.installing-agy\"\n"
         "TMP_INSTALLER=\"/tmp/install-antigravity.$$.sh\"\n"
+        "OK=0\n"
         "cleanup() {\n"
         "    rm -f \"$TMP_INSTALLER\"\n"
         "    rm -rf /root/.cache/antigravity/staging\n"
-        "    if [ ! -x /opt/agent-tools/bin/agy ] && [ -f /opt/agent-tools/bin/agy.bak ]; then\n"
-        "        mv -f /opt/agent-tools/bin/agy.bak /opt/agent-tools/bin/agy\n"
+        "    if [ \"$OK\" -ne 1 ]; then\n"
+        "        rm -f /opt/agent-tools/bin/agy /opt/agent-tools/bin/antigravity\n"
+        "        if [ -f /opt/agent-tools/bin/agy.bak ]; then\n"
+        "            mv -f /opt/agent-tools/bin/agy.bak /opt/agent-tools/bin/agy\n"
+        "            ln -sf agy /opt/agent-tools/bin/antigravity\n"
+        "        fi\n"
         "    fi\n"
+        "    sync\n"
         "}\n"
         "trap cleanup EXIT\n"
+        ": > \"$STAMP\"\n"
+        "sync\n"
         "curl -fsSL https://antigravity.google/cli/install.sh -o \"$TMP_INSTALLER\"\n"
         "if [ -f /opt/agent-tools/bin/agy ]; then\n"
         "    mv -f /opt/agent-tools/bin/agy /opt/agent-tools/bin/agy.bak\n"
@@ -689,6 +713,9 @@ def main() -> None:
         "bash \"$TMP_INSTALLER\" --dir /opt/agent-tools/bin\n"
         "rm -f /opt/agent-tools/bin/agy.bak\n"
         "ln -sf agy /opt/agent-tools/bin/antigravity\n"
+        "OK=1\n"
+        "rm -f \"$STAMP\"\n"
+        "sync\n"
         "echo '==> Installed!'\n"
     ).encode("utf-8")
 
