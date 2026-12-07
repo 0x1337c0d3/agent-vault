@@ -8,12 +8,14 @@
 
 /* Begin PBXBuildFile section */
 		016C7963B799702A0090C105 /* TerminalSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84339C388823A698C9FCA46 /* TerminalSurfaceView.swift */; };
+		0CB9C0D36D701FDD8C7AA25A /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 7A798DFECAD738F56DE38F17 /* PrivacyInfo.xcprivacy */; };
 		11BA2E23407E175187BFE54D /* DesktopControlSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA54D19C13E358C6A8EFA556 /* DesktopControlSheets.swift */; };
 		15B3FBC6972B2D053C07C2A1 /* AgentVaultCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F35A39B0D8C433CA16C6AE01 /* AgentVaultCLI.swift */; };
 		1763115ABF7CD40766B201F0 /* VaultSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B8A09670F86550DDE58CFED /* VaultSessionStore.swift */; };
 		1A5BC3C91416AB34AB5500CA /* WorkspaceWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FD4CFE7A68604AB2AEF6F2D /* WorkspaceWindowView.swift */; };
 		2CCD3AD9DF34644EAEEF8F23 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ED11DC5569F9B9F6B6F979F4 /* Security.framework */; };
 		2FDF935D87A263FEF5CA957C /* VaultCoreBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 677645227D1C06941E773141 /* VaultCoreBridge.swift */; };
+		3A1D48578A75B0CBABB86177 /* ServiceManagement.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8152648E19158CB397240509 /* ServiceManagement.framework */; };
 		458F6904A0C9A0365A33D2DF /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B01E0569AA3A38AC85FD468A /* CoreFoundation.framework */; };
 		5444CBC45326568F15AF1A66 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ED11DC5569F9B9F6B6F979F4 /* Security.framework */; };
 		5C5D80AFCAF3410C419611E0 /* DropChamberView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E04D2AD8B3C39CBC7E40B8 /* DropChamberView.swift */; };
@@ -22,10 +24,12 @@
 		7C4766DF9C1053DE1296947C /* VaultModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79948596DF0770973C2466F /* VaultModels.swift */; };
 		7D91890738D6EB661B49B990 /* AgentVaultApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 411C9293C34EC4E616999E22 /* AgentVaultApp.swift */; };
 		84400924CED2543F2B7C4F0C /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A37B4C356B7D7A7FD357778B /* SystemConfiguration.framework */; };
+		8895C4703D00BE93579F65D6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 55D80E0EDC6B45F70654324B /* Assets.xcassets */; };
 		A36ADA025A2F01A62D4F55C9 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = C4459C7D4C868B6C47B0B951 /* SwiftTerm */; };
 		B231F8EEC7F9AC60DF3444B1 /* JitApprovalBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E7A7770329E6E76B66074FF /* JitApprovalBanner.swift */; };
 		B23BAF58C9971BA7FDB71BB2 /* WireInspectorPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80A418282C1B149135BB5427 /* WireInspectorPopover.swift */; };
 		BC981862EDFB9D643BAED9CA /* VaultTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DF11ACB38D3FEF41C193465 /* VaultTheme.swift */; };
+		DCE96A9B32D9A4B21753E6EF /* SetupAndLicensesSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE6C93FB978F50387DDCCB38 /* SetupAndLicensesSheets.swift */; };
 		DD3CFA35B2DCE5660562369E /* Virtualization.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FF7BE3E0AE0E9D73929F56A9 /* Virtualization.framework */; };
 		E12074FDF69F5F0E78E898C2 /* SandboxVMController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 111271591DC114441DF74A05 /* SandboxVMController.swift */; };
 		E5CCC869B68F76471EEA9CEB /* Virtualization.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FF7BE3E0AE0E9D73929F56A9 /* Virtualization.framework */; };
@@ -46,12 +50,15 @@
 		3763E22E9E84F592B2A4B680 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
 		411C9293C34EC4E616999E22 /* AgentVaultApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentVaultApp.swift; sourceTree = "<group>"; };
 		48FAB8E06E63A37F41A00447 /* canary.rs */ = {isa = PBXFileReference; path = canary.rs; sourceTree = "<group>"; };
+		55D80E0EDC6B45F70654324B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		5C4472A69B3218E58EC69268 /* fs_9p.rs */ = {isa = PBXFileReference; path = fs_9p.rs; sourceTree = "<group>"; };
 		5FD4CFE7A68604AB2AEF6F2D /* WorkspaceWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWindowView.swift; sourceTree = "<group>"; };
 		677645227D1C06941E773141 /* VaultCoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultCoreBridge.swift; sourceTree = "<group>"; };
 		78E04D2AD8B3C39CBC7E40B8 /* DropChamberView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DropChamberView.swift; sourceTree = "<group>"; };
+		7A798DFECAD738F56DE38F17 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		7F71BB547D21AC92A0E189A6 /* AgentVaultCLI */ = {isa = PBXFileReference; includeInIndex = 0; path = AgentVaultCLI; sourceTree = BUILT_PRODUCTS_DIR; };
 		80A418282C1B149135BB5427 /* WireInspectorPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireInspectorPopover.swift; sourceTree = "<group>"; };
+		8152648E19158CB397240509 /* ServiceManagement.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ServiceManagement.framework; path = System/Library/Frameworks/ServiceManagement.framework; sourceTree = SDKROOT; };
 		A37B4C356B7D7A7FD357778B /* SystemConfiguration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; };
 		A79948596DF0770973C2466F /* VaultModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultModels.swift; sourceTree = "<group>"; };
 		B01E0569AA3A38AC85FD468A /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
@@ -60,6 +67,7 @@
 		CA54D19C13E358C6A8EFA556 /* DesktopControlSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopControlSheets.swift; sourceTree = "<group>"; };
 		D34BB29AF84B03A84ED3FD64 /* RootContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootContentView.swift; sourceTree = "<group>"; };
 		D84339C388823A698C9FCA46 /* TerminalSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurfaceView.swift; sourceTree = "<group>"; };
+		DE6C93FB978F50387DDCCB38 /* SetupAndLicensesSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupAndLicensesSheets.swift; sourceTree = "<group>"; };
 		E08B2CBC7C06F325AB658F63 /* mcp.rs */ = {isa = PBXFileReference; path = mcp.rs; sourceTree = "<group>"; };
 		E8AED26C830322A86CD164ED /* AgentVault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AgentVault.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		EBAC409C605EDB6A0D8639B3 /* audit.rs */ = {isa = PBXFileReference; path = audit.rs; sourceTree = "<group>"; };
@@ -76,6 +84,7 @@
 				A36ADA025A2F01A62D4F55C9 /* SwiftTerm in Frameworks */,
 				E5CCC869B68F76471EEA9CEB /* Virtualization.framework in Frameworks */,
 				2CCD3AD9DF34644EAEEF8F23 /* Security.framework in Frameworks */,
+				3A1D48578A75B0CBABB86177 /* ServiceManagement.framework in Frameworks */,
 				84400924CED2543F2B7C4F0C /* SystemConfiguration.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -146,6 +155,7 @@
 			children = (
 				B01E0569AA3A38AC85FD468A /* CoreFoundation.framework */,
 				ED11DC5569F9B9F6B6F979F4 /* Security.framework */,
+				8152648E19158CB397240509 /* ServiceManagement.framework */,
 				A37B4C356B7D7A7FD357778B /* SystemConfiguration.framework */,
 				FF7BE3E0AE0E9D73929F56A9 /* Virtualization.framework */,
 			);
@@ -155,7 +165,9 @@
 		A8E98743C80ABC52BF11BF30 /* AgentVault */ = {
 			isa = PBXGroup;
 			children = (
+				55D80E0EDC6B45F70654324B /* Assets.xcassets */,
 				BA045863780517F3F29385EB /* BridgingHeader.h */,
+				7A798DFECAD738F56DE38F17 /* PrivacyInfo.xcprivacy */,
 				4434B6AB6F3F69C13E7BCA58 /* App */,
 				42BE46CFB600BE5B505F0B56 /* Bridge */,
 				E918906E4695CD4A41AFB3EC /* UI */,
@@ -171,6 +183,7 @@
 				78E04D2AD8B3C39CBC7E40B8 /* DropChamberView.swift */,
 				0E7A7770329E6E76B66074FF /* JitApprovalBanner.swift */,
 				D34BB29AF84B03A84ED3FD64 /* RootContentView.swift */,
+				DE6C93FB978F50387DDCCB38 /* SetupAndLicensesSheets.swift */,
 				D84339C388823A698C9FCA46 /* TerminalSurfaceView.swift */,
 				80A418282C1B149135BB5427 /* WireInspectorPopover.swift */,
 				5FD4CFE7A68604AB2AEF6F2D /* WorkspaceWindowView.swift */,
@@ -233,6 +246,7 @@
 			buildPhases = (
 				098622CC2A53DAF735DF3748 /* Build Rust vault-core staticlib */,
 				D11A45FF111979CEB618159E /* Sources */,
+				9A5D678D037741F12FF3B2EE /* Resources */,
 				BE8D50A37913772AE970B402 /* Frameworks */,
 				06B8A1FCCA40523516230B11 /* Bundle Guest Kernel, Initramfs, and Companion CLI */,
 			);
@@ -288,6 +302,18 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		9A5D678D037741F12FF3B2EE /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8895C4703D00BE93579F65D6 /* Assets.xcassets in Resources */,
+				0CB9C0D36D701FDD8C7AA25A /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXShellScriptBuildPhase section */
 		06B8A1FCCA40523516230B11 /* Bundle Guest Kernel, Initramfs, and Companion CLI */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -306,7 +332,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "GUEST_SRC=\"${SRCROOT}/../guest/out\"\nGUEST_DST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Guest\"\nif [ -f \"${GUEST_SRC}/vmlinuz\" ] && [ -f \"${GUEST_SRC}/initramfs.cpio.gz\" ]; then\n  mkdir -p \"${GUEST_DST}\"\n  cp -f \"${GUEST_SRC}/vmlinuz\" \"${GUEST_DST}/vmlinuz\"\n  cp -f \"${GUEST_SRC}/initramfs.cpio.gz\" \"${GUEST_DST}/initramfs.cpio.gz\"\nfi\nEGRESS_YAML=\"${SRCROOT}/../config/egress-allowlist.yaml\"\nif [ -f \"${EGRESS_YAML}\" ]; then\n  mkdir -p \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n  cp -f \"${EGRESS_YAML}\" \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/egress-allowlist.yaml\"\nfi\nCLI_SRC=\"${SRCROOT}/../target/cli/agent-vault\"\nif [ -f \"${CLI_SRC}\" ]; then\n  cp -f \"${CLI_SRC}\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  SIGN_ID=\"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\n  if [ \"${SIGN_ID}\" = \"-\" ]; then\n    codesign --force --sign - --entitlements \"${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  else\n    codesign --force --options runtime --timestamp --sign \"${SIGN_ID}\" --entitlements \"${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  fi\nfi\n";
+			shellScript = "GUEST_SRC=\"${SRCROOT}/../guest/out\"\nGUEST_DST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Guest\"\nif [ -f \"${GUEST_SRC}/vmlinuz\" ] && [ -f \"${GUEST_SRC}/initramfs.cpio.gz\" ]; then\n  mkdir -p \"${GUEST_DST}\"\n  cp -f \"${GUEST_SRC}/vmlinuz\" \"${GUEST_DST}/vmlinuz\"\n  cp -f \"${GUEST_SRC}/initramfs.cpio.gz\" \"${GUEST_DST}/initramfs.cpio.gz\"\n  if [ -f \"${GUEST_SRC}/guest-manifest.json\" ]; then\n    cp -f \"${GUEST_SRC}/guest-manifest.json\" \"${GUEST_DST}/guest-manifest.json\"\n  fi\nfi\nEGRESS_YAML=\"${SRCROOT}/../config/egress-allowlist.yaml\"\nif [ -f \"${EGRESS_YAML}\" ]; then\n  mkdir -p \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n  cp -f \"${EGRESS_YAML}\" \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/egress-allowlist.yaml\"\nfi\nCLI_SRC=\"${SRCROOT}/../target/cli/agent-vault\"\nif [ -f \"${CLI_SRC}\" ]; then\n  cp -f \"${CLI_SRC}\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  SIGN_ID=\"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\n  CLI_ENT=\"${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements\"\n  if [ \"${AGENT_VAULT_MAS_BUILD:-0}\" = \"1\" ]; then\n    RAW_MAS_ENT=\"${SRCROOT}/AgentVaultCLI/AgentVaultCLI.appstore.entitlements\"\n    RESOLVED_MAS_ENT=\"${TEMP_DIR}/AgentVaultCLI.appstore.resolved.entitlements\"\n    mkdir -p \"${TEMP_DIR}\"\n    TEAM_PREFIX=\"\"\n    if [ -n \"${DEVELOPMENT_TEAM:-}\" ]; then\n      TEAM_PREFIX=\"${DEVELOPMENT_TEAM}.\"\n    fi\n    sed \"s/\\$(TeamIdentifierPrefix)/${TEAM_PREFIX}/g\" \"${RAW_MAS_ENT}\" > \"${RESOLVED_MAS_ENT}\"\n    CLI_ENT=\"${RESOLVED_MAS_ENT}\"\n  fi\n  if [ \"${SIGN_ID}\" = \"-\" ]; then\n    codesign --force --sign - --entitlements \"${CLI_ENT}\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  else\n    codesign --force --options runtime --timestamp --sign \"${SIGN_ID}\" --entitlements \"${CLI_ENT}\" \"${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault\"\n  fi\nfi\n";
 		};
 		098622CC2A53DAF735DF3748 /* Build Rust vault-core staticlib */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -367,6 +393,7 @@
 				B231F8EEC7F9AC60DF3444B1 /* JitApprovalBanner.swift in Sources */,
 				EB0C07273D66B8B73FFC0C70 /* RootContentView.swift in Sources */,
 				E12074FDF69F5F0E78E898C2 /* SandboxVMController.swift in Sources */,
+				DCE96A9B32D9A4B21753E6EF /* SetupAndLicensesSheets.swift in Sources */,
 				6A2C3E76C99C50544C043BBF /* SparseDiskManager.swift in Sources */,
 				016C7963B799702A0090C105 /* TerminalSurfaceView.swift in Sources */,
 				2FDF935D87A263FEF5CA957C /* VaultCoreBridge.swift in Sources */,

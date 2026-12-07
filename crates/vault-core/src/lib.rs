@@ -997,6 +997,95 @@ pub unsafe extern "C" fn vault_install_ide_connector(
         .unwrap_or(std::ptr::null_mut())
 }
 
+/// Non-destructively installs an IDE connector into an explicit user-authorized destination file
+/// (e.g. a file inside a directory selected via `NSOpenPanel` under the Mac App Store App Sandbox).
+/// Pass null or `""` for `dest_file_path` to use the platform default destination.
+/// Free with `vault_string_free`.
+///
+/// # Safety
+/// `target_kind`, `root_path`, and `cli_bin_path` must be valid NUL-terminated UTF-8 C strings;
+/// `dest_file_path` may be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn vault_install_ide_connector_at_path(
+    target_kind: *const c_char,
+    root_path: *const c_char,
+    cli_bin_path: *const c_char,
+    dest_file_path: *const c_char,
+) -> *mut c_char {
+    if target_kind.is_null() || root_path.is_null() || cli_bin_path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let (Ok(target_str), Ok(path_str), Ok(cli_str)) = (
+        CStr::from_ptr(target_kind).to_str(),
+        CStr::from_ptr(root_path).to_str(),
+        CStr::from_ptr(cli_bin_path).to_str(),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let explicit_dest = if dest_file_path.is_null() {
+        None
+    } else {
+        match CStr::from_ptr(dest_file_path).to_str() {
+            Ok(s) if !s.trim().is_empty() => Some(PathBuf::from(s)),
+            _ => None,
+        }
+    };
+    let Ok(written) = desktop::install_ide_connector_at_path_rust(
+        target_str,
+        Path::new(path_str),
+        cli_str,
+        explicit_dest.as_deref(),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    CString::new(written)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Resolves the user's real host home directory even when called from inside a macOS App Sandbox
+/// container (`~/Library/Containers/<bundle-id>/Data`). Free with `vault_string_free`.
+#[no_mangle]
+pub extern "C" fn vault_real_user_home_dir() -> *mut c_char {
+    let dir = desktop::real_user_home_dir();
+    CString::new(dir.display().to_string())
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Evaluates a Claude Code `PreToolUse` hook JSON payload (`stdin_json`) against `root_path`.
+/// Returns null when the tool call is allowed (`exit 0`), or a newly allocated UTF-8 denial
+/// message when the tool call must be blocked (`exit 2` after printing to `stderr`).
+/// Free non-null return pointers with `vault_string_free`.
+///
+/// # Safety
+/// `root_path` and `stdin_json` must be valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn vault_evaluate_claude_hook(
+    root_path: *const c_char,
+    stdin_json: *const c_char,
+) -> *mut c_char {
+    if root_path.is_null() || stdin_json.is_null() {
+        return std::ptr::null_mut();
+    }
+    let (Ok(path_str), Ok(json_str)) = (
+        CStr::from_ptr(root_path).to_str(),
+        CStr::from_ptr(stdin_json).to_str(),
+    ) else {
+        return CString::new("Blocked by Agent Vault: invalid UTF-8 in PreToolUse payload.")
+            .map(CString::into_raw)
+            .unwrap_or(std::ptr::null_mut());
+    };
+    let Some(deny_reason) =
+        desktop::evaluate_claude_pre_tool_use_rust(Path::new(path_str), json_str)
+    else {
+        return std::ptr::null_mut();
+    };
+    CString::new(deny_reason)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
 /// Frees a heap C string returned by `vault_scan_workspace_manifest`.
 ///
 /// # Safety

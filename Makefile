@@ -36,7 +36,7 @@ endif
 .DEFAULT_GOAL := all
 
 .PHONY: all help setup bootstrap check-prereqs \
-        build guest rust cli cli-debug app app-release xcode tauri tauri-dev \
+        build guest rust cli cli-debug app app-release app-mas xcode tauri tauri-dev \
         install uninstall setup-agents \
         test smoke-test test-vm test-all check lint clippy fmt fmt-check \
         clean clean-rust clean-guest clean-macos clean-tauri distclean
@@ -56,6 +56,7 @@ help:
 	@printf "  make cli-debug      Build debug CLI with LLDB entitlements and .dSYM bundle (macOS)\n"
 	@printf "  make app            Build native SwiftUI AgentVault.app (%s) via XcodeGen + xcodebuild\n" "$(APP_CONFIG)"
 	@printf "  make app-release    Build Release AgentVault.app\n"
+	@printf "  make app-mas        Build Mac App Store Release AgentVault.app (sandboxed CLI + App Group)\n"
 	@printf "  make xcode          Regenerate macos/AgentVault.xcodeproj from macos/project.yml\n"
 	@printf "  make tauri          Build cross-platform Tauri v2 frontend and Rust desktop shell\n"
 	@printf "  make install        Build CLI and symlink into $(PREFIX)/bin\n"
@@ -219,6 +220,16 @@ endif
 
 app-release:
 	$(MAKE) app APP_CONFIG=Release
+
+app-mas: $(GUEST_INITRAMFS)
+ifeq ($(UNAME_S),Darwin)
+	@command -v xcodegen >/dev/null 2>&1 || { echo "error: xcodegen is required (brew install xcodegen)" >&2; exit 1; }
+	@test -f target/cli/agent-vault || ./scripts/build-cli.sh release
+	./scripts/build-app.sh Release --app-store
+else
+	@echo "error: AgentVault.app requires macOS with Xcode." >&2
+	@exit 1
+endif
 
 tauri: $(GUEST_INITRAMFS)
 	@command -v bun >/dev/null 2>&1 || { echo "error: bun is required to build Tauri frontend (https://bun.sh)" >&2; exit 1; }

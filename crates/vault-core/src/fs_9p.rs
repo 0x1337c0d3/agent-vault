@@ -17,6 +17,7 @@ use crate::canary::{
     is_pem_filename, is_shadowable_secret_filename, is_unconditionally_locked_secret_path,
     pem_bytes_contain_private_key, CanaryVault,
 };
+use crate::desktop::{sanitize_claude_settings_for_guest, sanitize_mcp_json_for_guest};
 use crate::events::VaultEvent;
 use crate::mcp::{wildcard_match, McpEngine, VirtualMcpNode};
 use cap_std::ambient_authority;
@@ -511,7 +512,12 @@ impl Fs9pServer {
         if is_unconditionally_locked_secret_path(&components, self.vault.custom_locked_patterns()) {
             emit_event(VaultEvent::SecretFileAccessBlocked {
                 relative_path: join_rel_path(&components),
-                operation: if write_intent { "open_write" } else { "open_read" }.to_string(),
+                operation: if write_intent {
+                    "open_write"
+                } else {
+                    "open_read"
+                }
+                .to_string(),
             });
             return Err(LINUX_EACCES);
         }
@@ -547,6 +553,9 @@ impl Fs9pServer {
             }
             let shadowed_bytes = self.load_shadowed_env_bytes(&components)?;
             OpenHandle::ShadowedEnv(shadowed_bytes)
+        } else if is_guest_virtualized_host_guard_path(&components) {
+            let sanitized_bytes = self.load_guest_virtualized_guard_bytes(&components)?;
+            OpenHandle::ShadowedEnv(sanitized_bytes)
         } else if components.last().is_some_and(|n| is_pem_filename(n)) {
             // 2. Inspect `*.pem` on read: block if it contains any `PRIVATE KEY` / `SECRET KEY` block,
             // while allowing public-only CA certificate bundles (`BEGIN CERTIFICATE`)!
@@ -766,6 +775,18 @@ impl Fs9pServer {
             mode &= !0o222;
         }
 
+        let (effective_size, effective_blocks) =
+            if is_guest_virtualized_host_guard_path(components) && !st.is_dir() && !st.is_symlink()
+            {
+                let vlen = self
+                    .load_guest_virtualized_guard_bytes(components)
+                    .map(|b| b.len() as u64)
+                    .unwrap_or(st.size);
+                (vlen, vlen.div_ceil(512))
+            } else {
+                (st.size, st.blocks)
+            };
+
         let mut out = Encoder::with_capacity(160);
         out.write_u64(P9_GETATTR_BASIC);
         out.write_qid(qid);
@@ -774,9 +795,9 @@ impl Fs9pServer {
         out.write_u32(0); // guest root gid
         out.write_u64(st.nlink);
         out.write_u64(0); // rdev
-        out.write_u64(st.size);
+        out.write_u64(effective_size);
         out.write_u64(st.blksize);
-        out.write_u64(st.blocks);
+        out.write_u64(effective_blocks);
         out.write_u64(st.atime_sec.max(0) as u64);
         out.write_u64(st.atime_nsec.max(0) as u64);
         out.write_u64(st.mtime_sec.max(0) as u64);
@@ -1249,15 +1270,24 @@ impl Fs9pServer {
                 Ok((P9_RATTACH, out.finish()))
             }
             P9_TWALK => self.on_virtual_mcp_walk(&mut dec, fids, emit_event).await,
-            P9_TGETATTR => self.on_virtual_mcp_getattr(&mut dec, fids, emit_event).await,
+            P9_TGETATTR => {
+                self.on_virtual_mcp_getattr(&mut dec, fids, emit_event)
+                    .await
+            }
             P9_TLOPEN => {
                 self.on_virtual_mcp_lopen(&mut dec, *negotiated_msize, fids, emit_event)
                     .await
             }
             P9_TREAD => self.on_virtual_mcp_read(&mut dec, fids),
-            P9_TREADDIR => self.on_virtual_mcp_readdir(&mut dec, fids, emit_event).await,
+            P9_TREADDIR => {
+                self.on_virtual_mcp_readdir(&mut dec, fids, emit_event)
+                    .await
+            }
             P9_TCLUNK => {
-                match dec.read_u32().and_then(|fid| fids.remove(&fid).ok_or(LINUX_EBADF)) {
+                match dec
+                    .read_u32()
+                    .and_then(|fid| fids.remove(&fid).ok_or(LINUX_EBADF))
+                {
                     Ok(_) => Ok((P9_RCLUNK, Vec::new())),
                     Err(e) => Err(e),
                 }
@@ -1301,13 +1331,14 @@ impl Fs9pServer {
         if let Some(ref mcp) = self.mcp_engine {
             mcp.virtual_mcp_node_async(components, emit_event).await
         } else if components.is_empty() {
-            Ok(VirtualMcpNode::Dir(vec![crate::mcp::VirtualMcpDirEntry::file(
-                "index.json",
-            )]))
+            Ok(VirtualMcpNode::Dir(vec![
+                crate::mcp::VirtualMcpDirEntry::file("index.json"),
+            ]))
         } else if components.len() == 1 && components[0] == "index.json" {
             Ok(VirtualMcpNode::File {
                 mode: 0o100444,
-                bytes: b"{\n  \"schema\": \"agent-vault.mcpfs/v1\",\n  \"servers\": {}\n}\n".to_vec(),
+                bytes: b"{\n  \"schema\": \"agent-vault.mcpfs/v1\",\n  \"servers\": {}\n}\n"
+                    .to_vec(),
             })
         } else {
             Err(LINUX_ENOENT)
@@ -1393,7 +1424,9 @@ impl Fs9pServer {
         let fid = dec.read_u32()?;
         let _req_mask = dec.read_u64()?;
         let components = fids.get(&fid).ok_or(LINUX_EBADF)?.components.clone();
-        let node = self.resolve_virtual_mcp_node(&components, emit_event).await?;
+        let node = self
+            .resolve_virtual_mcp_node(&components, emit_event)
+            .await?;
         let (is_dir, mode, size) = match &node {
             VirtualMcpNode::Dir(_) => (true, S_IFDIR_MODE | 0o555, 4096u64),
             VirtualMcpNode::File { mode, bytes } => (false, *mode, bytes.len() as u64),
@@ -1435,7 +1468,9 @@ impl Fs9pServer {
         }
 
         let components = fids.get(&fid).ok_or(LINUX_EBADF)?.components.clone();
-        let node = self.resolve_virtual_mcp_node(&components, emit_event).await?;
+        let node = self
+            .resolve_virtual_mcp_node(&components, emit_event)
+            .await?;
         let (qid, handle) = match node {
             VirtualMcpNode::Dir(entries) => {
                 let cached = build_virtual_dir_entries(&components, &entries);
@@ -1497,8 +1532,9 @@ impl Fs9pServer {
         let components = fids.get(&fid).ok_or(LINUX_EBADF)?.components.clone();
 
         if offset == 0 {
-            if let VirtualMcpNode::Dir(entries) =
-                self.resolve_virtual_mcp_node(&components, emit_event).await?
+            if let VirtualMcpNode::Dir(entries) = self
+                .resolve_virtual_mcp_node(&components, emit_event)
+                .await?
             {
                 let cached = build_virtual_dir_entries(&components, &entries);
                 if let Some(f) = fids.get_mut(&fid) {
@@ -1665,11 +1701,7 @@ impl Fs9pServer {
         Ok(results)
     }
 
-    pub fn confined_grep_for_mcp(
-        &self,
-        pattern: &str,
-        sub_path: &str,
-    ) -> Result<Vec<String>, u32> {
+    pub fn confined_grep_for_mcp(&self, pattern: &str, sub_path: &str) -> Result<Vec<String>, u32> {
         if pattern.is_empty() {
             return Ok(Vec::new());
         }
@@ -1883,6 +1915,24 @@ impl Fs9pServer {
         Ok(self.vault.render_shadowed_env(text, &rel_path).into_bytes())
     }
 
+    fn load_guest_virtualized_guard_bytes(&self, components: &[String]) -> Result<Vec<u8>, u32> {
+        let mut file = self.open_confined_file(components, 0, None)?;
+        let st = self.stat_components(components)?;
+        if st.size > 1024 * 1024 {
+            return Err(LINUX_EACCES);
+        }
+        let mut raw = Vec::with_capacity(st.size as usize);
+        io::Read::read_to_end(&mut file, &mut raw).map_err(io_error_to_linux)?;
+        let text = std::str::from_utf8(&raw).unwrap_or("");
+        let sanitized = if components.len() == 1 && components[0].eq_ignore_ascii_case(".mcp.json")
+        {
+            sanitize_mcp_json_for_guest(text)
+        } else {
+            sanitize_claude_settings_for_guest(text)
+        };
+        Ok(sanitized.into_bytes())
+    }
+
     fn read_dir_snapshot(&self, dir_components: &[String]) -> Result<Vec<CachedDirEntry>, u32> {
         // Verify all components are real directories and obtain the confined `Dir` handle
         let dir = self.resolve_intermediate_dir(dir_components)?;
@@ -1958,7 +2008,9 @@ impl Fs9pServer {
             QTFILE
         };
 
-        let version = if is_shadowed_secret_components(components) {
+        let version = if is_shadowed_secret_components(components)
+            || is_guest_virtualized_host_guard_path(components)
+        {
             let mut map = self.env_qid_versions.lock().unwrap();
             let entry = map.entry(st.ino).or_insert(EnvRevisionEntry {
                 mtime_sec: st.mtime_sec,
@@ -1989,7 +2041,10 @@ impl Fs9pServer {
 
     fn is_write_protected(&self, components: &[String]) -> bool {
         is_write_protected_path(components)
-            || is_unconditionally_locked_secret_path(components, self.vault.custom_locked_patterns())
+            || is_unconditionally_locked_secret_path(
+                components,
+                self.vault.custom_locked_patterns(),
+            )
     }
 
     fn is_private_pem_on_disk(&self, components: &[String], size: u64) -> bool {
@@ -2262,12 +2317,16 @@ fn query_host_statfs(root_dir: &Dir) -> (u32, u64, u64, u64, u64, u64, u64) {
             stfs.f_fsid as u64,
         );
     }
-    (4096, 10_000_000, 5_000_000, 5_000_000, 1_000_000, 500_000, 1)
+    (
+        4096, 10_000_000, 5_000_000, 5_000_000, 1_000_000, 500_000, 1,
+    )
 }
 
 #[cfg(windows)]
 fn query_host_statfs(_root_dir: &Dir) -> (u32, u64, u64, u64, u64, u64, u64) {
-    (4096, 25_000_000, 12_500_000, 12_500_000, 2_000_000, 1_000_000, 1)
+    (
+        4096, 25_000_000, 12_500_000, 12_500_000, 2_000_000, 1_000_000, 1,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2279,6 +2338,13 @@ pub fn is_shadowed_secret_components(components: &[String]) -> bool {
         return false;
     };
     is_shadowable_secret_filename(file_name)
+}
+
+pub fn is_guest_virtualized_host_guard_path(components: &[String]) -> bool {
+    (components.len() == 1 && components[0].eq_ignore_ascii_case(".mcp.json"))
+        || (components.len() == 2
+            && components[0].eq_ignore_ascii_case(".claude")
+            && components[1].eq_ignore_ascii_case("settings.local.json"))
 }
 
 pub fn is_write_protected_path(components: &[String]) -> bool {
@@ -2293,7 +2359,27 @@ pub fn is_write_protected_path(components: &[String]) -> bool {
         || leaf.eq_ignore_ascii_case(".agentvault.toml")
         || leaf.eq_ignore_ascii_case(".agentvault.yaml")
         || leaf.eq_ignore_ascii_case(".agentvault.yml")
+        || (components.len() == 1 && leaf.eq_ignore_ascii_case(".mcp.json"))
         || is_unconditionally_locked_secret_path(components, &[])
+    {
+        return true;
+    }
+
+    if components[0].eq_ignore_ascii_case(".claude") {
+        if let Some(second) = components.get(1) {
+            if second.eq_ignore_ascii_case("settings.local.json")
+                || second.eq_ignore_ascii_case("settings.json")
+                || second.eq_ignore_ascii_case("hooks")
+            {
+                return true;
+            }
+        }
+    }
+
+    if components.len() == 2
+        && (components[0].eq_ignore_ascii_case(".cursor")
+            || components[0].eq_ignore_ascii_case(".vscode"))
+        && leaf.eq_ignore_ascii_case("mcp.json")
     {
         return true;
     }
@@ -2420,7 +2506,10 @@ fn build_virtual_dir_entries(
 }
 
 fn parse_confined_rel_components(rel_path: &str) -> Result<Vec<String>, u32> {
-    let trimmed = rel_path.trim().trim_start_matches('/').trim_start_matches("./");
+    let trimmed = rel_path
+        .trim()
+        .trim_start_matches('/')
+        .trim_start_matches("./");
     if trimmed.is_empty() || trimmed == "." {
         return Ok(Vec::new());
     }
@@ -2800,7 +2889,8 @@ mod tests {
         assert!(sub_guest.contains("STRIPE_SECRET_KEY=sk_live_CNRY"));
         assert!(!sub_guest.contains("REAL_MONOREPO_SECRET"));
 
-        let updated_env = "OPENAI_API_KEY=sk-proj-REAL_ROOT_SECRET_1122334455667788\nPORT=9090\n# v2\n";
+        let updated_env =
+            "OPENAI_API_KEY=sk-proj-REAL_ROOT_SECRET_1122334455667788\nPORT=9090\n# v2\n";
         std::fs::write(dir.join(".env"), updated_env).unwrap();
         let (size_v2, qid_v2) = client.getattr_size_and_qid(2).await.unwrap();
         assert_eq!(size_v2 as usize, updated_env.len());
@@ -2813,26 +2903,37 @@ mod tests {
         unlink.write_u32(1);
         unlink.write_str(".env");
         unlink.write_u32(0);
-        assert_eq!(client.rpc(P9_TUNLINKAT, &unlink.finish()).await, Err(LINUX_EACCES));
+        assert_eq!(
+            client.rpc(P9_TUNLINKAT, &unlink.finish()).await,
+            Err(LINUX_EACCES)
+        );
 
         let mut link = Encoder::new();
         link.write_u32(1);
         link.write_u32(2);
         link.write_str("stolen_env.txt");
-        assert_eq!(client.rpc(P9_TLINK, &link.finish()).await, Err(LINUX_EACCES));
+        assert_eq!(
+            client.rpc(P9_TLINK, &link.finish()).await,
+            Err(LINUX_EACCES)
+        );
         assert!(!dir.join("stolen_env.txt").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
-    async fn blocks_git_hook_and_husky_rce_writes_and_symlink_escapes_while_allowing_normal_dev_io() {
+    async fn blocks_git_hook_and_husky_rce_writes_and_symlink_escapes_while_allowing_normal_dev_io()
+    {
         let dir = std::env::temp_dir().join(format!("vault_9p_git_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".git/hooks")).unwrap();
         std::fs::create_dir_all(dir.join(".git/refs/heads")).unwrap();
         std::fs::create_dir_all(dir.join(".husky")).unwrap();
-        std::fs::write(dir.join(".git/config"), "[core]\n\trepositoryformatversion = 0\n").unwrap();
+        std::fs::write(
+            dir.join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n",
+        )
+        .unwrap();
         std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
 
         #[cfg(unix)]
@@ -2885,10 +2986,16 @@ mod tests {
         sym.write_str("escape");
         sym.write_str("../../etc/passwd");
         sym.write_u32(0);
-        assert_eq!(client.rpc(P9_TSYMLINK, &sym.finish()).await, Err(LINUX_EACCES));
+        assert_eq!(
+            client.rpc(P9_TSYMLINK, &sym.finish()).await,
+            Err(LINUX_EACCES)
+        );
 
         // Block NTFS Alternate Data Stream component (`README.md:secret`) across all OSes
-        assert_eq!(client.walk(1, 19, &["README.md:secret"]).await, Err(LINUX_EINVAL));
+        assert_eq!(
+            client.walk(1, 19, &["README.md:secret"]).await,
+            Err(LINUX_EINVAL)
+        );
 
         #[cfg(unix)]
         {
@@ -2959,23 +3066,36 @@ mod tests {
         let npmrc_raw = "//registry.npmjs.org/:_authToken=npm_REAL_9P_NPM_TOKEN_1122334455\n";
         let netrc_raw = "machine github.com login git password ghp_REAL_9P_NETRC_TOKEN_66778899\n";
         let priv_pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC...\n-----END PRIVATE KEY-----\n";
-        let pub_pem = "-----BEGIN CERTIFICATE-----\nMIIDXTCCAkWgAwIBAgIJAKZ...\n-----END CERTIFICATE-----\n";
+        let pub_pem =
+            "-----BEGIN CERTIFICATE-----\nMIIDXTCCAkWgAwIBAgIJAKZ...\n-----END CERTIFICATE-----\n";
 
         std::fs::write(dir.join(".npmrc"), npmrc_raw).unwrap();
         std::fs::write(dir.join(".netrc"), netrc_raw).unwrap();
         std::fs::write(dir.join("tls_private.pem"), priv_pem).unwrap();
         std::fs::write(dir.join("rds_ca_bundle.pem"), pub_pem).unwrap();
         std::fs::write(dir.join("deploy.key"), "OPENSSH_RAW_KEY").unwrap();
-        std::fs::write(dir.join(".agentvault"), "# Custom locked paths\nsecrets/*.json\n").unwrap();
+        std::fs::write(
+            dir.join(".agentvault"),
+            "# Custom locked paths\nsecrets/*.json\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("secrets/prod.json"), "{\"db_pass\":\"topsecret\"}").unwrap();
 
         let vault = Arc::new(CanaryVault::from_workspace(&dir).unwrap());
         let manifest = vault.build_manifest(&dir);
-        assert!(manifest.blocked_secret_files.contains(&"tls_private.pem".to_string()));
-        assert!(manifest.blocked_secret_files.contains(&"deploy.key".to_string()));
-        assert!(manifest.blocked_secret_files.contains(&"secrets/prod.json".to_string()));
+        assert!(manifest
+            .blocked_secret_files
+            .contains(&"tls_private.pem".to_string()));
+        assert!(manifest
+            .blocked_secret_files
+            .contains(&"deploy.key".to_string()));
+        assert!(manifest
+            .blocked_secret_files
+            .contains(&"secrets/prod.json".to_string()));
         assert!(
-            !manifest.blocked_secret_files.contains(&"rds_ca_bundle.pem".to_string()),
+            !manifest
+                .blocked_secret_files
+                .contains(&"rds_ca_bundle.pem".to_string()),
             "public-only CA bundle .pem must stay readable"
         );
 
@@ -3015,7 +3135,10 @@ mod tests {
         assert_eq!(client.walk(1, 5, &["deploy.key"]).await.unwrap(), 1);
         assert_eq!(client.lopen(5, 0).await, Err(LINUX_EACCES));
 
-        assert_eq!(client.walk(1, 6, &["secrets", "prod.json"]).await.unwrap(), 2);
+        assert_eq!(
+            client.walk(1, 6, &["secrets", "prod.json"]).await.unwrap(),
+            2
+        );
         assert_eq!(client.lopen(6, 0).await, Err(LINUX_EACCES));
 
         // 3. Public-only `rds_ca_bundle.pem` is readable on O_RDONLY, but blocked on O_WRONLY!
@@ -3189,9 +3312,7 @@ for line in sys.stdin:
             Ok(3)
         );
         assert_eq!(
-            client
-                .walk(1, 7, &["mockdb", "skills", "tampered"])
-                .await,
+            client.walk(1, 7, &["mockdb", "skills", "tampered"]).await,
             Ok(3)
         );
         assert_eq!(client.walk(7, 8, &["SKILL.md"]).await, Err(LINUX_EACCES));
@@ -3204,6 +3325,61 @@ for line in sys.stdin:
             .unwrap()
             .iter()
             .any(|e| matches!(e, VaultEvent::McpRugPullBlocked { reason, .. } if reason == "skill_sha256_digest_mismatch")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_claude_guard_files_are_sanitized_and_write_protected_inside_guest_9p() {
+        let dir =
+            std::env::temp_dir().join(format!("vault_9p_claude_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        crate::desktop::install_ide_connector_rust(
+            "claude_code",
+            &dir,
+            "/Users/dev/agent-vault/target/cli/agent-vault",
+        )
+        .unwrap();
+
+        let vault = Arc::new(CanaryVault::from_workspace(&dir).unwrap());
+        let server = Arc::new(Fs9pServer::new(&dir, vault).unwrap());
+        let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+        tokio::spawn(async move {
+            let _ = server.handle_stream(server_io, |_| {}).await;
+        });
+
+        let mut client = P9TestClient::new(client_io);
+        client.version_and_attach_root(1).await;
+
+        // 1. `.claude/settings.local.json` over 9P strips host `claude-hook` and reports exact sanitized size!
+        assert_eq!(
+            client
+                .walk(1, 2, &[".claude", "settings.local.json"])
+                .await
+                .unwrap(),
+            2
+        );
+        let (attr_size, _qid1) = client.getattr_size_and_qid(2).await.unwrap();
+        client.lopen(2, 0).await.unwrap();
+        let guest_settings = client.read_all(2).await.unwrap();
+        assert_eq!(attr_size, guest_settings.len() as u64);
+        let guest_settings_str = String::from_utf8(guest_settings).unwrap();
+        assert!(!guest_settings_str.contains("claude-hook"));
+        assert_eq!(guest_settings_str.trim(), "{}");
+
+        // 2. `.mcp.json` over 9P strips host `agent-vault-*` server entry and blocks guest writes!
+        assert_eq!(client.walk(1, 3, &[".mcp.json"]).await.unwrap(), 1);
+        let (mcp_size, _qid2) = client.getattr_size_and_qid(3).await.unwrap();
+        client.lopen(3, 0).await.unwrap();
+        let guest_mcp = client.read_all(3).await.unwrap();
+        assert_eq!(mcp_size, guest_mcp.len() as u64);
+        let guest_mcp_str = String::from_utf8(guest_mcp).unwrap();
+        assert!(!guest_mcp_str.contains("agent-vault"));
+
+        assert_eq!(client.walk(1, 4, &[".mcp.json"]).await.unwrap(), 1);
+        assert_eq!(client.lopen(4, LINUX_O_WRONLY).await, Err(LINUX_EACCES));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

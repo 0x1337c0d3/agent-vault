@@ -19,7 +19,7 @@ struct WorkspaceManifest: Codable, Equatable, Sendable {
 }
 
 struct ManifestSecretPreview: Codable, Equatable, Identifiable, Sendable {
-    var id: String { "\(sourceFile):\(envKey)" }
+    var id: String { "\(sourceFile):\(envKey):\(maskedCanary)" }
 
     let envKey: String
     let sourceFile: String
@@ -384,6 +384,8 @@ struct IdeConnectorBundle: Codable, Equatable, Sendable {
     let cliBinaryPath: String
     let claudeDesktopConfigPath: String
     let claudeDesktopJson: String
+    let claudeCodeSettingsPath: String
+    let claudeCodeSettingsJson: String
     let cursorMcpPath: String
     let cursorMcpJson: String
     let vscodeMcpPath: String
@@ -401,6 +403,8 @@ struct IdeConnectorBundle: Codable, Equatable, Sendable {
         case cliBinaryPath = "cli_binary_path"
         case claudeDesktopConfigPath = "claude_desktop_config_path"
         case claudeDesktopJson = "claude_desktop_json"
+        case claudeCodeSettingsPath = "claude_code_settings_path"
+        case claudeCodeSettingsJson = "claude_code_settings_json"
         case cursorMcpPath = "cursor_mcp_path"
         case cursorMcpJson = "cursor_mcp_json"
         case vscodeMcpPath = "vscode_mcp_path"
@@ -413,4 +417,36 @@ struct IdeConnectorBundle: Codable, Equatable, Sendable {
         case cursorRemoteSshCommand = "cursor_remote_ssh_command"
         case vscodeRemoteSshCommand = "vscode_remote_ssh_command"
     }
+}
+
+// MARK: - Mac App Store Onboarding, Storage Readiness & GPLv2 Attribution Models
+
+struct ToolsDiskStatus: Equatable, Sendable {
+    let url: URL
+    let exists: Bool
+    let logicalBytes: UInt64
+    let allocatedBytes: UInt64
+    let storageModeLabel: String
+    let isAppGroupShared: Bool
+}
+
+struct GuestPackageAttribution: Codable, Equatable, Identifiable, Sendable {
+    var id: String { name }
+    let name: String
+    let version: String
+    let license: String
+    let upstreamUrl: String
+    let sourceUrl: String
+    let apkUrl: String
+}
+
+struct GuestAttributionManifest: Codable, Equatable, Sendable {
+    let alpineBranch: String
+    let architecture: String
+    let kernelPackage: String
+    let kernelVersion: String
+    let kernelLicense: String
+    let kernelBytes: UInt64
+    let initramfsBytes: UInt64
+    let packages: [GuestPackageAttribution]
 }

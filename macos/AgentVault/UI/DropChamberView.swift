@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -6,34 +7,42 @@ struct DropChamberView: View {
     @State private var isDropTargeted = false
 
     var body: some View {
-        VStack(spacing: 16) {
-            headerBar
-
-            if let manifest = store.manifest, let url = store.selectedWorkspaceURL {
-                manifestInspectCard(url: url, manifest: manifest)
-            } else {
-                dropReceptacleWell
-            }
-
-            if let err = store.errorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(VaultTheme.jitAmber)
-                    Text(err)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.9))
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .machinedCard(cornerRadius: 8, fill: VaultTheme.killCrimson.opacity(0.14))
-            }
-
-            footerBar
+        NavigationSplitView {
+            sidebarContent
+                .navigationSplitViewColumnWidth(min: 200, ideal: 225, max: 280)
+        } detail: {
+            detailContent
+                .frame(minWidth: 600, minHeight: 480)
+                .background(VaultTheme.windowBackground)
         }
-        .padding(24)
-        .frame(minWidth: 740, minHeight: 540)
-        .background(VaultTheme.canvasBackground)
+        .navigationTitle(store.selectedWorkspaceURL?.lastPathComponent ?? "Agent Vault")
+        .navigationSubtitle(
+            store.selectedWorkspaceURL.map { ($0.path as NSString).abbreviatingWithTildeInPath }
+                ?? "Zero-NIC Linux Sandbox"
+        )
+        .toolbar {
+            ToolbarItem(placement: .status) {
+                vmStatusToolbarButton
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    store.showIdeConnectorsSheet = true
+                } label: {
+                    Label("Connect IDE", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                .help("Connect Claude Desktop, Cursor, VS Code, or Remote-SSH")
+                .disabled(store.selectedWorkspaceURL == nil)
+
+                Button {
+                    store.showPolicyStudioSheet = true
+                } label: {
+                    Label("Policy", systemImage: "slider.horizontal.3")
+                }
+                .help("Configure outbound HTTPS egress, file locks, and MCP policies")
+                .disabled(store.selectedWorkspaceURL == nil)
+            }
+        }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -45,394 +54,413 @@ struct DropChamberView: View {
         }
     }
 
-    // MARK: - Top Header
+    // MARK: - Native Vibrancy Sidebar
 
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(VaultTheme.elevatedSurface)
-                    .frame(width: 38, height: 38)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(VaultTheme.hairlineStrong, lineWidth: 1)
-                    )
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(VaultTheme.sealEmerald)
+    private var sidebarContent: some View {
+        List {
+            Section("Recent Repositories") {
+                if store.recentVaults.isEmpty {
+                    Text("No recent repositories")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                } else {
+                    ForEach(store.recentVaults) { item in
+                        let isSelected = store.selectedWorkspaceURL?.path == item.path
+                        Button {
+                            store.openRecentVault(item)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(nsImage: folderIcon(for: item.path))
+                                    .resizable()
+                                    .frame(width: 18, height: 18)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.name)
+                                        .font(.body.weight(isSelected ? .semibold : .regular))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text((item.path as NSString).abbreviatingWithTildeInPath)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 6)
+                            .contentShape(Rectangle())
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                Divider()
+                HStack(spacing: 8) {
+                    Button {
+                        store.promptOpenWorkspaceFolder()
+                    } label: {
+                        Label("Open…", systemImage: "folder.badge.plus")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.borderless)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Agent Vault")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text("Zero-NIC microVM · Length-preserving .env canaries · vsock TLS gate")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(VaultTheme.mutedText)
+                    Spacer()
+
+                    Button {
+                        store.showSetupOnboardingSheet = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Setup, Host Permissions & VM Readiness")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
             }
-
-            Spacer()
-
-            guestBaseImageBadge
+            .background(.bar)
         }
     }
 
-    private var guestBaseImageBadge: some View {
-        HStack(spacing: 6) {
-            if let assets = store.guestAssets {
-                StatusLED(color: VaultTheme.sealEmerald)
-                Text("Alpine ARM64 · \(assets.sourceLabel)")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.88))
+    private var vmStatusToolbarButton: some View {
+        Button {
+            store.showSetupOnboardingSheet = true
+        } label: {
+            HStack(spacing: 6) {
+                StatusDot(color: store.guestAssets != nil ? VaultTheme.statusNominal : VaultTheme.statusWarning)
+                Text(store.guestAssets != nil ? "Linux VM Ready" : "Setup Required")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+        .help("View VM image & host integration readiness")
+    }
+
+    // MARK: - Detail Content
+
+    @ViewBuilder
+    private var detailContent: some View {
+        VStack(spacing: 16) {
+            if let err = store.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(VaultTheme.statusWarning)
+                    Text(err)
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Button {
+                        store.errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(10)
+                .nativeCard(cornerRadius: 8, fill: VaultTheme.statusWarning.opacity(0.10))
+            }
+
+            if let manifest = store.manifest, let url = store.selectedWorkspaceURL {
+                workspaceInspectorView(url: url, manifest: manifest)
             } else {
-                StatusLED(color: VaultTheme.jitAmber)
-                Text("Loopback Ready · Build VM via ./guest/build-rootfs.sh")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(VaultTheme.jitAmber)
+                emptyDropZone
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .machinedCard(cornerRadius: 999, fill: VaultTheme.chamberWell)
+        .padding(24)
     }
 
-    // MARK: - Empty Drop Receptacle Well
+    // MARK: - Native Empty Drop State
 
-    private var dropReceptacleWell: some View {
+    private var emptyDropZone: some View {
         VStack(spacing: 16) {
             Spacer()
 
-            ZStack {
-                Circle()
-                    .fill(isDropTargeted ? VaultTheme.sealEmerald.opacity(0.18) : VaultTheme.elevatedSurface)
-                    .frame(width: 64, height: 64)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                isDropTargeted ? VaultTheme.sealEmerald : VaultTheme.hairlineStrong,
-                                lineWidth: 1
-                            )
-                    )
-                Image(systemName: "arrow.down.doc.fill")
-                    .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(isDropTargeted ? VaultTheme.sealEmerald : .white.opacity(0.85))
-            }
+            Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : "lock.doc")
+                .font(.system(size: 44, weight: .regular))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
 
-            VStack(spacing: 5) {
-                Text("Drop a Repository Folder into the Chamber")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
+            VStack(spacing: 6) {
+                Text("Select or Drop a Repository")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.primary)
 
-                Text("Secrets in .env stay in host RAM and are replaced with exact-length canaries before mounting /work.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(VaultTheme.mutedText)
+                Text("Agent Vault mounts your project inside an isolated Linux microVM with no virtual network card. Secrets in `.env` stay in Mac memory and are replaced with length-preserving canaries.")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 460)
+                    .frame(maxWidth: 440)
             }
 
-            Button {
-                store.promptOpenWorkspaceFolder()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder")
+            HStack(spacing: 10) {
+                Button {
+                    store.promptOpenWorkspaceFolder()
+                } label: {
                     Text("Choose Repository…")
                 }
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .machinedCard(cornerRadius: 8, fill: VaultTheme.elevatedSurface)
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
 
-            if !store.recentVaults.isEmpty {
-                VStack(spacing: 8) {
-                    Text("RECENT VAULTS")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(VaultTheme.subtleText)
-
-                    HStack(spacing: 8) {
-                        ForEach(store.recentVaults.prefix(4)) { item in
-                            Button {
-                                store.openRecentVault(item)
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(VaultTheme.mutedText)
-                                    Text(item.name)
-                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(.white.opacity(0.9))
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .machinedCard(cornerRadius: 7, fill: VaultTheme.cardSurface)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                Button {
+                    store.showSetupOnboardingSheet = true
+                } label: {
+                    Text("Setup & Integrations…")
                 }
-                .padding(.top, 8)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
+            .padding(.top, 4)
 
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(VaultTheme.chamberWell)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isDropTargeted ? Color.accentColor.opacity(0.06) : VaultTheme.cardSurface.opacity(0.55))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    isDropTargeted ? VaultTheme.sealEmerald : VaultTheme.hairlineStrong,
-                    style: StrokeStyle(lineWidth: isDropTargeted ? 1.5 : 1, dash: [6, 4])
+                    isDropTargeted ? Color.accentColor : VaultTheme.separator,
+                    style: StrokeStyle(lineWidth: isDropTargeted ? 2 : 1, dash: isDropTargeted ? [6, 4] : [])
                 )
         )
     }
 
-    // MARK: - Pre-Flight Vault Manifest Preview Card
+    // MARK: - Selected Repository Inspector
 
-    private func manifestInspectCard(url: URL, manifest: WorkspaceManifest) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                HStack(spacing: 10) {
-                    Image(systemName: "folder.fill.badge.gearshape")
-                        .font(.system(size: 16))
-                        .foregroundStyle(VaultTheme.swapCyan)
+    private func workspaceInspectorView(url: URL, manifest: WorkspaceManifest) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            // 1. Repository Header & Launch Controls Card
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Image(nsImage: folderIcon(for: url.path))
+                        .resizable()
+                        .frame(width: 38, height: 38)
 
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(url.lastPathComponent)
-                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white)
-                        Text(url.path)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(VaultTheme.mutedText)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text((url.path as NSString).abbreviatingWithTildeInPath)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
+
+                    Spacer()
+
+                    Button("Change…") {
+                        store.promptOpenWorkspaceFolder()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Close") {
+                        store.clearSelection()
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .foregroundStyle(.secondary)
                 }
 
-                Spacer()
+                Divider()
 
-                Button {
-                    store.showIdeConnectorsSheet = true
-                } label: {
-                    Label("Connect IDE / MCP", systemImage: "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(VaultTheme.swapCyan)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .machinedCard(cornerRadius: 7, fill: VaultTheme.elevatedSurface)
-                }
-                .buttonStyle(.plain)
+                HStack(spacing: 12) {
+                    Picker("Launch Target", selection: $store.launchTarget) {
+                        ForEach(AgentLaunchTarget.allCases) { target in
+                            Label(target.label, systemImage: target.icon)
+                                .tag(target)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 230)
 
-                Button {
-                    store.showPolicyStudioSheet = true
-                } label: {
-                    Label("Policy Studio", systemImage: "slider.horizontal.3")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .machinedCard(cornerRadius: 7, fill: VaultTheme.elevatedSurface)
-                }
-                .buttonStyle(.plain)
+                    Spacer()
 
-                Button("Change Folder") {
-                    store.clearSelection()
+                    #if DEBUG
+                    if store.guestAssets != nil {
+                        Button("Loopback Preview") {
+                            store.launchSandbox(preferLoopbackInDebug: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    }
+                    #endif
+
+                    Button {
+                        store.launchSandbox()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if store.phase == .booting {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "play.fill")
+                                    .font(.caption)
+                            }
+                            Text(store.guestAssets != nil ? "Start Sandbox" : "Start Loopback")
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(store.phase == .booting)
+                    .keyboardShortcut(.return, modifiers: [.command])
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(VaultTheme.mutedText)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .machinedCard(cornerRadius: 7, fill: VaultTheme.elevatedSurface)
             }
+            .padding(16)
+            .nativeCard(cornerRadius: 12)
 
-            Divider().overlay(VaultTheme.hairline)
-
-            // Shadowed Secrets List
+            // 2. Shadowed Secrets Table / Card
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("SHADOWED SECRETS (\(manifest.secrets.count))")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(VaultTheme.mutedText)
+                    Text("Shadowed Environment Secrets")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+
+                    Text("\(manifest.secrets.count)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(VaultTheme.subtleFill, in: Capsule())
+
                     Spacer()
+
                     if !manifest.envFilesDetected.isEmpty {
-                        Text(manifest.envFilesDetected.joined(separator: " · "))
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(VaultTheme.swapCyan)
+                        Text(manifest.envFilesDetected.joined(separator: ", "))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
                     }
                 }
 
                 if manifest.secrets.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.seal")
-                            .foregroundStyle(VaultTheme.sealEmerald)
-                        Text("No .env secrets detected in repository root. Filesystem & egress shields remain armed.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(VaultTheme.mutedText)
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(VaultTheme.statusNominal)
+                        Text("No `.env` secrets detected in the repository root. Filesystem and outbound TLS protections remain active.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .machinedCard(cornerRadius: 9, fill: VaultTheme.chamberWell)
+                    .padding(14)
+                    .nativeCard(cornerRadius: 10)
                 } else {
                     ScrollView {
-                        VStack(spacing: 6) {
-                            ForEach(manifest.secrets) { secret in
+                        VStack(spacing: 0) {
+                            ForEach(Array(manifest.secrets.enumerated()), id: \.element.id) { index, secret in
                                 HStack(spacing: 10) {
                                     Text(secret.envKey)
-                                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.white)
+                                        .font(.system(.subheadline, design: .monospaced).weight(.medium))
+                                        .foregroundStyle(.primary)
 
                                     Image(systemName: "arrow.right")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(VaultTheme.subtleText)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
 
                                     Text(secret.maskedCanary)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(VaultTheme.swapCyan)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(VaultTheme.subtleFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
 
                                     Spacer()
 
                                     if secret.requiresJitApproval {
-                                        Text("Ask on First Use")
-                                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                            .foregroundStyle(VaultTheme.jitAmber)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(VaultTheme.jitAmber.opacity(0.14), in: Capsule())
+                                        Label("Ask on First Use", systemImage: "hand.raised")
+                                            .font(.caption)
+                                            .foregroundStyle(VaultTheme.statusWarning)
                                     } else {
                                         Text(secret.allowedHosts.joined(separator: ", "))
-                                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                            .foregroundStyle(VaultTheme.sealEmerald)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(VaultTheme.sealEmerald.opacity(0.14), in: Capsule())
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
                                     }
                                 }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 8)
-                                .machinedCard(cornerRadius: 8, fill: VaultTheme.chamberWell)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+
+                                if index < manifest.secrets.count - 1 {
+                                    Divider()
+                                        .padding(.leading, 14)
+                                }
                             }
                         }
                     }
-                    .frame(maxHeight: 195)
+                    .frame(maxHeight: .infinity)
+                    .nativeCard(cornerRadius: 10)
                 }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
 
-            // Write Shields & Network Invariant Pills
-            if !manifest.blockedSecretFiles.isEmpty {
-                shieldPill(
-                    icon: "key.slash.fill",
-                    label: "Sealed Keys (Read/Write Blocked): \(manifest.blockedSecretFiles.joined(separator: ", "))"
+            // 3. Quiet Protection Summary Footer
+            HStack(spacing: 16) {
+                protectionSummaryItem(
+                    icon: "lock.doc",
+                    title: "Git & Config Lock",
+                    detail: manifest.protectedGitPaths.joined(separator: ", ")
+                )
+
+                if !manifest.blockedSecretFiles.isEmpty {
+                    protectionSummaryItem(
+                        icon: "key.slash",
+                        title: "Blocked Keyfiles",
+                        detail: manifest.blockedSecretFiles.joined(separator: ", ")
+                    )
+                }
+
+                protectionSummaryItem(
+                    icon: "network",
+                    title: "Egress Gate",
+                    detail: "Zero NIC · vsock HTTPS Proxy"
                 )
             }
-
-            HStack(spacing: 8) {
-                shieldPill(icon: "lock.doc.fill", label: "RCE Lock: \(manifest.protectedGitPaths.joined(separator: ", "))")
-                Spacer()
-                shieldPill(icon: "network.slash", label: "Zero NIC · vsock:5000/5001/5002")
-            }
-
-            // Agent Quick-Launch Picker
-            HStack(spacing: 8) {
-                Text("LAUNCH TARGET:")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(VaultTheme.subtleText)
-
-                ForEach(AgentLaunchTarget.allCases) { target in
-                    let selected = store.launchTarget == target
-                    Button {
-                        store.launchTarget = target
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: target.icon)
-                                .font(.system(size: 10.5))
-                            Text(target.label)
-                                .font(.system(size: 11, weight: selected ? .semibold : .medium, design: .monospaced))
-                        }
-                        .foregroundStyle(selected ? .black : .white.opacity(0.85))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(selected ? VaultTheme.swapCyan : VaultTheme.chamberWell)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer(minLength: 0)
-            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .machinedCard(cornerRadius: 14, fill: VaultTheme.cardSurface)
     }
 
-    private func shieldPill(icon: String, label: String) -> some View {
-        HStack(spacing: 6) {
+    private func protectionSummaryItem(icon: String, title: String, detail: String) -> some View {
+        HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 10.5))
-                .foregroundStyle(VaultTheme.sealEmerald)
-            Text(label)
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(VaultTheme.mutedText)
-                .lineLimit(1)
+                .font(.subheadline)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .machinedCard(cornerRadius: 7, fill: VaultTheme.chamberWell)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .nativeCard(cornerRadius: 8)
     }
 
-    // MARK: - Bottom Action Bar
-
-    private var footerBar: some View {
-        HStack {
-            Text("Real secret values are wiped from RAM with Zeroize when the session closes.")
-                .font(.system(size: 11))
-                .foregroundStyle(VaultTheme.subtleText)
-
-            Spacer()
-
-            #if DEBUG
-            if store.selectedWorkspaceURL != nil && store.guestAssets != nil {
-                Button("Loopback Preview") {
-                    store.launchSandbox(preferLoopbackInDebug: true)
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(VaultTheme.mutedText)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .machinedCard(cornerRadius: 9, fill: VaultTheme.elevatedSurface)
-            }
-            #endif
-
-            Button {
-                store.launchSandbox()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "bolt.shield.fill")
-                    Text(store.guestAssets != nil ? "Unlock & Launch Sandbox" : "Unlock & Launch (Loopback)")
-                    Text("⌘⏎")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .opacity(0.75)
-                }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(store.selectedWorkspaceURL == nil ? VaultTheme.subtleText : .black)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(store.selectedWorkspaceURL == nil ? VaultTheme.elevatedSurface : VaultTheme.sealEmerald)
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(store.selectedWorkspaceURL == nil || store.phase == .booting)
-            .keyboardShortcut(.return, modifiers: [.command])
+    private func folderIcon(for path: String) -> NSImage {
+        if FileManager.default.fileExists(atPath: path) {
+            return NSWorkspace.shared.icon(forFile: path)
         }
+        return NSWorkspace.shared.icon(for: .folder)
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {

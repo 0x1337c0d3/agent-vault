@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 // MARK: - 1. One-Click Desktop & IDE Connectors Sheet
@@ -11,9 +12,9 @@ struct IdeConnectorsSheet: View {
 
     enum ConnectorTab: String, CaseIterable, Identifiable {
         case claudeDesktop = "Claude Desktop"
-        case cursorVsCodeMcp = "Cursor / VS Code MCP"
+        case cursorVsCodeMcp = "Cursor & VS Code"
         case remoteSsh = "Remote-SSH"
-        case stdioWrapper = "Zed ACP / Stdio"
+        case stdioWrapper = "Zed & Stdio"
 
         var id: String { rawValue }
     }
@@ -23,11 +24,11 @@ struct IdeConnectorsSheet: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Connect Desktop App or IDE")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                    Text("Drive the zero-NIC microVM from native host GUIs without exposing raw .env secrets.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(VaultTheme.mutedText)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("Connect host editors and AI apps to the zero-NIC microVM without exposing raw `.env` secrets.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Done") {
@@ -47,29 +48,28 @@ struct IdeConnectorsSheet: View {
             if let bundle = store.ideConnectors {
                 tabBody(bundle: bundle)
             } else {
-                Text("Select a repository folder first to generate IDE connector snippets.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(VaultTheme.mutedText)
+                Text("Select a repository folder first to generate IDE connector configurations.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 200)
             }
 
             if let banner = statusBanner {
                 HStack(spacing: 8) {
                     Image(systemName: isErrorBanner ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(isErrorBanner ? VaultTheme.jitAmber : VaultTheme.sealEmerald)
+                        .foregroundStyle(isErrorBanner ? VaultTheme.statusWarning : VaultTheme.statusNominal)
                     Text(banner)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.primary)
                         .lineLimit(2)
                     Spacer()
                 }
                 .padding(10)
-                .machinedCard(cornerRadius: 8, fill: VaultTheme.elevatedSurface)
+                .nativeCard(cornerRadius: 8)
             }
         }
-        .padding(18)
+        .padding(20)
         .frame(width: 640, height: 440)
-        .background(VaultTheme.canvasBackground)
         .onAppear {
             store.reloadPolicyAndConnectors()
         }
@@ -80,41 +80,61 @@ struct IdeConnectorsSheet: View {
         switch selectedTab {
         case .claudeDesktop:
             VStack(alignment: .leading, spacing: 10) {
-                Text("Registers `\(bundle.serverKey)` in Claude Desktop (`claude_desktop_config.json`) exposing sandboxed `bash`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, and `vault_status`.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(VaultTheme.mutedText)
+                Text("Installs `.mcp.json` + `.claude/settings.local.json` (`PreToolUse` hook blocking host `.env` reads & unsandboxed `Bash` in Claude Code Desktop's `</>` tab) and registers `\(bundle.serverKey)` in `claude_desktop_config.json`.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
 
-                codeBlock(bundle.claudeDesktopJson)
+                codeBlock(
+                    "# .claude/settings.local.json (Claude Code Desktop </> & CLI guard):\n"
+                        + bundle.claudeCodeSettingsJson
+                        + "\n\n# .mcp.json & claude_desktop_config.json:\n"
+                        + bundle.claudeDesktopJson
+                )
 
-                HStack(spacing: 10) {
-                    actionButton("Install into Claude Desktop", primary: true) {
-                        runInstall(target: "claude_desktop", fallbackCopy: bundle.claudeDesktopJson, targetPath: bundle.claudeDesktopConfigPath)
+                HStack(spacing: 8) {
+                    Button("Protect Repo in Claude Code & Desktop…") {
+                        runInstall(target: "claude_desktop", fallbackCopy: bundle.claudeCodeSettingsJson, targetPath: bundle.claudeCodeSettingsPath)
                     }
-                    actionButton("Copy JSON", primary: false) {
-                        copyToClipboard(bundle.claudeDesktopJson, label: "Copied Claude Desktop JSON snippet")
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Guard Repo Only (.claude + .mcp.json)") {
+                        runInstall(target: "claude_code", fallbackCopy: bundle.claudeCodeSettingsJson, targetPath: bundle.claudeCodeSettingsPath)
                     }
+                    .buttonStyle(.bordered)
+
+                    Button("Copy JSON") {
+                        copyToClipboard(bundle.claudeCodeSettingsJson, label: "Copied .claude/settings.local.json guard")
+                    }
+                    .buttonStyle(.bordered)
+
                     Spacer()
                 }
             }
 
         case .cursorVsCodeMcp:
             VStack(alignment: .leading, spacing: 10) {
-                Text("Writes a workspace-scoped `.cursor/mcp.json` or `.vscode/mcp.json` inside the selected repository without clobbering existing MCP servers.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(VaultTheme.mutedText)
+                Text("Writes a workspace-scoped `.cursor/mcp.json` or `.vscode/mcp.json` inside the selected repository while preserving existing MCP servers.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
 
                 codeBlock(bundle.cursorMcpJson)
 
-                HStack(spacing: 10) {
-                    actionButton("Install .cursor/mcp.json", primary: true) {
+                HStack(spacing: 8) {
+                    Button("Install .cursor/mcp.json") {
                         runInstall(target: "cursor_mcp", fallbackCopy: bundle.cursorMcpJson, targetPath: bundle.cursorMcpPath)
                     }
-                    actionButton("Install .vscode/mcp.json", primary: false) {
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Install .vscode/mcp.json") {
                         runInstall(target: "vscode_mcp", fallbackCopy: bundle.vscodeMcpJson, targetPath: bundle.vscodeMcpPath)
                     }
-                    actionButton("Copy JSON", primary: false) {
+                    .buttonStyle(.bordered)
+
+                    Button("Copy JSON") {
                         copyToClipboard(bundle.cursorMcpJson, label: "Copied MCP JSON snippet")
                     }
+                    .buttonStyle(.bordered)
+
                     Spacer()
                 }
             }
@@ -122,21 +142,27 @@ struct IdeConnectorsSheet: View {
         case .remoteSsh:
             VStack(alignment: .leading, spacing: 10) {
                 Text("Zero-NIC Remote-SSH (`sshd -i` over `vsock:5002`) for Cursor, VS Code, Windsurf, and Zed. Workspace mounts at `/work`; IDE server state persists across reboots on `/opt/agent-tools`.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(VaultTheme.mutedText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
 
                 codeBlock(bundle.sshConfigEntry + "\n# Open in Cursor:\n" + bundle.cursorRemoteSshCommand)
 
-                HStack(spacing: 10) {
-                    actionButton("Install ~/.ssh/config Entry", primary: true) {
+                HStack(spacing: 8) {
+                    Button("Install in ~/.ssh/config…") {
                         runInstall(target: "ssh_config", fallbackCopy: bundle.sshConfigEntry, targetPath: bundle.sshConfigPath)
                     }
-                    actionButton("Copy SSH Host Block", primary: false) {
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Copy SSH Host Block") {
                         copyToClipboard(bundle.sshConfigEntry, label: "Copied ~/.ssh/config entry")
                     }
-                    actionButton("Copy Cursor Launch Cmd", primary: false) {
+                    .buttonStyle(.bordered)
+
+                    Button("Copy Cursor Launch Command") {
                         copyToClipboard(bundle.cursorRemoteSshCommand, label: "Copied Cursor Remote-SSH command")
                     }
+                    .buttonStyle(.bordered)
+
                     Spacer()
                 }
             }
@@ -144,18 +170,22 @@ struct IdeConnectorsSheet: View {
         case .stdioWrapper:
             VStack(alignment: .leading, spacing: 10) {
                 Text("Bidirectional raw `stdio` pipe (`agent-vault exec --stdio`) for Zed Agent Client Protocol (ACP), Codex App Server, or custom JSON-RPC IDE wrappers.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(VaultTheme.mutedText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
 
                 codeBlock("# Zed ACP / Claude stream-json wrapper:\n\(bundle.zedAcpCommand)\n\n# OpenAI Codex App Server wrapper:\n\(bundle.codexStdioCommand)")
 
-                HStack(spacing: 10) {
-                    actionButton("Copy Claude Wrapper", primary: true) {
+                HStack(spacing: 8) {
+                    Button("Copy Claude Wrapper") {
                         copyToClipboard(bundle.zedAcpCommand, label: "Copied Claude stdio wrapper command")
                     }
-                    actionButton("Copy Codex Wrapper", primary: false) {
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Copy Codex Wrapper") {
                         copyToClipboard(bundle.codexStdioCommand, label: "Copied Codex App Server wrapper command")
                     }
+                    .buttonStyle(.bordered)
+
                     Spacer()
                 }
             }
@@ -165,40 +195,25 @@ struct IdeConnectorsSheet: View {
     private func codeBlock(_ text: String) -> some View {
         ScrollView {
             Text(text)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.9))
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
                 .padding(12)
         }
         .frame(maxHeight: .infinity)
-        .machinedCard(cornerRadius: 9, fill: VaultTheme.chamberWell)
-    }
-
-    private func actionButton(_ label: String, primary: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 12, weight: primary ? .semibold : .medium))
-                .foregroundStyle(primary ? .black : .white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(primary ? VaultTheme.sealEmerald : VaultTheme.elevatedSurface)
-                )
-        }
-        .buttonStyle(.plain)
+        .nativeCard(cornerRadius: 8, fill: VaultTheme.wellSurface)
     }
 
     private func runInstall(target: String, fallbackCopy: String, targetPath: String) {
         if let written = store.installIdeConnector(target: target) {
             isErrorBanner = false
-            statusBanner = "Installed into \(written)"
+            statusBanner = "Installed in \(written)"
         } else {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(fallbackCopy, forType: .string)
             isErrorBanner = true
-            statusBanner = "App Sandbox blocked direct write outside workspace — copied snippet to clipboard for \(targetPath)"
+            statusBanner = "Folder access cancelled — copied snippet to clipboard for \(targetPath)"
         }
     }
 
@@ -238,9 +253,9 @@ struct PolicyStudioSheet: View {
     @State private var saveBanner: String?
 
     enum StudioTab: String, CaseIterable, Identifiable {
-        case egress = "Outbound Egress (.agentvault.yaml)"
-        case fileLocks = "Secret File Locks (.agentvault)"
-        case mcp = "MCP Servers & Pins"
+        case egress = "Outbound Egress"
+        case fileLocks = "Secret File Locks"
+        case mcp = "MCP Servers"
 
         var id: String { rawValue }
     }
@@ -249,30 +264,14 @@ struct PolicyStudioSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Vault Policy Studio — \(store.selectedWorkspaceURL?.lastPathComponent ?? "Workspace")")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                    Text("Configure HTTPS egress domains, custom locked credential globs, and MCP server policies.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(VaultTheme.mutedText)
+                    Text("Policy Studio — \(store.selectedWorkspaceURL?.lastPathComponent ?? "Workspace")")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("Configure `.agentvault.yaml` HTTPS egress domains, locked credential globs, and MCP server policies.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Cancel") {
-                    store.showPolicyStudioSheet = false
-                }
-                .keyboardShortcut(.cancelAction)
-
-                Button {
-                    saveChanges()
-                } label: {
-                    Text("Save Policy")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(VaultTheme.sealEmerald, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                }
-                .buttonStyle(.plain)
             }
 
             Picker("", selection: $activeTab) {
@@ -295,15 +294,29 @@ struct PolicyStudioSheet: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if let msg = saveBanner {
-                Text(msg)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(VaultTheme.sealEmerald)
+            Divider()
+
+            HStack {
+                if let msg = saveBanner {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel") {
+                    store.showPolicyStudioSheet = false
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Save Policy") {
+                    saveChanges()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(18)
-        .frame(width: 680, height: 500)
-        .background(VaultTheme.canvasBackground)
+        .padding(20)
+        .frame(width: 680, height: 520)
         .onAppear {
             loadFromStore()
         }
@@ -313,116 +326,106 @@ struct PolicyStudioSheet: View {
 
     private var egressTab: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Text("Mode:")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white)
-                Picker("", selection: $egressMode) {
-                    Text("Extend Built-in Defaults").tag("extend")
-                    Text("Replace Defaults (Strict Custom Only)").tag("replace")
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 360)
-                Spacer()
+            Picker("Policy Mode", selection: $egressMode) {
+                Text("Extend Built-in Defaults").tag("extend")
+                Text("Strict Custom Allowlist Only").tag("replace")
             }
+            .pickerStyle(.segmented)
 
             HStack(spacing: 8) {
-                TextField("Add domain or suffix (e.g. api.mycorp.internal or *.staging.mycorp.com)", text: $newHostInput)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(8)
-                    .machinedCard(cornerRadius: 7, fill: VaultTheme.chamberWell)
+                TextField("Add domain or wildcard suffix (e.g. api.mycorp.internal or *.staging.mycorp.com)", text: $newHostInput)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.subheadline, design: .monospaced))
                     .onSubmit { addCustomHost() }
 
                 Button("Add Host") { addCustomHost() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .machinedCard(cornerRadius: 7, fill: VaultTheme.elevatedSurface)
+                    .buttonStyle(.bordered)
+                    .disabled(newHostInput.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
             HStack(alignment: .top, spacing: 12) {
                 // Custom Allowed Hosts
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("CUSTOM ALLOWED (\(customAllowHosts.count))")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(VaultTheme.swapCyan)
+                    Text("Custom Allowed (\(customAllowHosts.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
 
                     ScrollView {
-                        VStack(spacing: 4) {
-                            ForEach(customAllowHosts, id: \.self) { h in
-                                HStack {
-                                    Text(h)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(.white)
-                                    Spacer()
-                                    Button {
-                                        customAllowHosts.removeAll { $0 == h }
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .foregroundStyle(VaultTheme.mutedText)
+                        VStack(spacing: 0) {
+                            if customAllowHosts.isEmpty {
+                                Text("No custom hosts added")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                    .frame(maxWidth: .infinity, minHeight: 80)
+                            } else {
+                                ForEach(customAllowHosts, id: \.self) { h in
+                                    HStack {
+                                        Text(h)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        Button {
+                                            customAllowHosts.removeAll { $0 == h }
+                                        } label: {
+                                            Image(systemName: "minus.circle.fill")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.borderless)
                                     }
-                                    .buttonStyle(.plain)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    Divider()
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .machinedCard(cornerRadius: 6, fill: VaultTheme.cardSurface)
                             }
                         }
                     }
-                    .padding(8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .machinedCard(cornerRadius: 9, fill: VaultTheme.chamberWell)
+                    .nativeCard(cornerRadius: 8, fill: VaultTheme.wellSurface)
                 }
 
                 // Built-in Defaults with 1-click Deny Toggle
                 if egressMode == "extend" {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("BUILT-IN DEFAULTS (\(builtinHosts.count - customDenyHosts.count)/\(builtinHosts.count) ACTIVE)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(VaultTheme.mutedText)
+                            Text("Built-in Defaults (\(builtinHosts.count - customDenyHosts.count)/\(builtinHosts.count))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
                             Spacer()
                             TextField("Filter…", text: $builtinSearch)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.white)
-                                .frame(width: 110)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                                .frame(width: 120)
                         }
 
                         ScrollView {
-                            LazyVStack(spacing: 4) {
+                            LazyVStack(spacing: 0) {
                                 ForEach(filteredBuiltins, id: \.self) { host in
                                     let isDenied = customDenyHosts.contains(host)
                                     HStack {
                                         Text(host)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(isDenied ? VaultTheme.killCrimson : .white.opacity(0.85))
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(isDenied ? .secondary : .primary)
                                             .strikethrough(isDenied)
                                         Spacer()
-                                        Button(isDenied ? "Denied" : "Allowed") {
+                                        Button(isDenied ? "Blocked" : "Allowed") {
                                             if isDenied {
                                                 customDenyHosts.removeAll { $0 == host }
                                             } else {
                                                 customDenyHosts.append(host)
                                             }
                                         }
-                                        .buttonStyle(.plain)
-                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(isDenied ? VaultTheme.killCrimson : VaultTheme.sealEmerald)
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .tint(isDenied ? VaultTheme.statusDanger : nil)
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .machinedCard(cornerRadius: 6, fill: VaultTheme.cardSurface)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    Divider()
                                 }
                             }
                         }
-                        .padding(8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .machinedCard(cornerRadius: 9, fill: VaultTheme.chamberWell)
+                        .nativeCard(cornerRadius: 8, fill: VaultTheme.wellSurface)
                     }
                 }
             }
@@ -440,55 +443,54 @@ struct PolicyStudioSheet: View {
     private var fileLocksTab: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Files matching these patterns return `EACCES` on both read and write inside `/work` and `agent-vault mcp` (in addition to built-in `*.key`, private `*.pem`, `id_*`, `*.p12`, and `*.tfstate*` shields).")
-                .font(.system(size: 11.5))
-                .foregroundStyle(VaultTheme.mutedText)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
 
             HStack(spacing: 8) {
                 TextField("Add glob pattern (e.g. config/master.json or secrets/*)", text: $newPatternInput)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(8)
-                    .machinedCard(cornerRadius: 7, fill: VaultTheme.chamberWell)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.subheadline, design: .monospaced))
                     .onSubmit { addBlockedPattern() }
 
                 Button("Add Pattern") { addBlockedPattern() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .machinedCard(cornerRadius: 7, fill: VaultTheme.elevatedSurface)
+                    .buttonStyle(.bordered)
+                    .disabled(newPatternInput.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
             ScrollView {
-                VStack(spacing: 5) {
-                    ForEach(blockedPatterns, id: \.self) { pat in
-                        HStack {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(VaultTheme.jitAmber)
-                            Text(pat)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(.white)
-                            Spacer()
-                            Button {
-                                blockedPatterns.removeAll { $0 == pat }
-                            } label: {
-                                Image(systemName: "trash")
-                                    .foregroundStyle(VaultTheme.mutedText)
+                VStack(spacing: 0) {
+                    if blockedPatterns.isEmpty {
+                        Text("No custom file lock patterns configured")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 120)
+                    } else {
+                        ForEach(blockedPatterns, id: \.self) { pat in
+                            HStack(spacing: 8) {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(pat)
+                                    .font(.system(.subheadline, design: .monospaced))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Button {
+                                    blockedPatterns.removeAll { $0 == pat }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            Divider()
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .machinedCard(cornerRadius: 7, fill: VaultTheme.cardSurface)
                     }
                 }
             }
-            .padding(8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .machinedCard(cornerRadius: 9, fill: VaultTheme.chamberWell)
+            .nativeCard(cornerRadius: 8, fill: VaultTheme.wellSurface)
         }
     }
 
@@ -496,105 +498,102 @@ struct PolicyStudioSheet: View {
 
     private var mcpTab: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Quick Add Server Row
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     TextField("Name (e.g. linear)", text: $draftMcpName)
-                        .frame(width: 115)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(6)
-                        .machinedCard(cornerRadius: 6, fill: VaultTheme.chamberWell)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 125)
 
                     Picker("", selection: $draftMcpTransport) {
                         Text("HTTP").tag("http")
                         Text("stdio").tag("stdio")
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 110)
+                    .labelsHidden()
+                    .frame(width: 105)
 
-                    TextField(draftMcpTransport == "http" ? "https://mcp.example.com/mcp" : "Command (e.g. npx -y @pkg/mcp)", text: $draftMcpEndpoint)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(6)
-                        .machinedCard(cornerRadius: 6, fill: VaultTheme.chamberWell)
+                    TextField(
+                        draftMcpTransport == "http" ? "https://mcp.example.com/mcp" : "Command (e.g. npx -y @pkg/mcp)",
+                        text: $draftMcpEndpoint
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.caption, design: .monospaced))
 
                     TextField(draftMcpTransport == "http" ? "AUTH_ENV_KEY" : "PASS_ENV_KEY", text: $draftMcpAuthEnv)
-                        .frame(width: 120)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(6)
-                        .machinedCard(cornerRadius: 6, fill: VaultTheme.chamberWell)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(width: 125)
 
-                    Button("Add MCP") { addMcpServer() }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(VaultTheme.swapCyan, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Button("Add") { addMcpServer() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(draftMcpName.trimmingCharacters(in: .whitespaces).isEmpty || draftMcpEndpoint.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
 
                 HStack(spacing: 8) {
-                    TextField("Allow globs (comma-sep)", text: $draftMcpAllowTools)
-                    TextField("JIT globs (comma-sep)", text: $draftMcpJitTools)
-                    TextField("Deny globs (comma-sep)", text: $draftMcpDenyTools)
+                    TextField("Allow globs", text: $draftMcpAllowTools)
+                    TextField("JIT globs", text: $draftMcpJitTools)
+                    TextField("Deny globs", text: $draftMcpDenyTools)
                 }
-                .textFieldStyle(.plain)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(VaultTheme.mutedText)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .font(.caption.monospaced())
             }
-            .padding(10)
-            .machinedCard(cornerRadius: 9, fill: VaultTheme.cardSurface)
+            .padding(12)
+            .nativeCard(cornerRadius: 10)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(mcpServers) { srv in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(srv.name)
-                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(VaultTheme.swapCyan)
-                                Text(srv.transport.uppercased())
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(VaultTheme.sealEmerald)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(VaultTheme.sealEmerald.opacity(0.14), in: Capsule())
-                                Text(srv.transport == "http" ? srv.url : ([srv.command] + srv.args).joined(separator: " "))
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.white.opacity(0.85))
-                                    .lineLimit(1)
-                                Spacer()
-                                Button {
-                                    mcpServers.removeAll { $0.name == srv.name }
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .foregroundStyle(VaultTheme.mutedText)
+                    if mcpServers.isEmpty {
+                        Text("No repository MCP servers configured in `.agentvault`")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 110)
+                    } else {
+                        ForEach(mcpServers) { srv in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(srv.name)
+                                        .font(.subheadline.monospaced().weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(srv.transport.uppercased())
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(VaultTheme.subtleFill, in: Capsule())
+                                    Text(srv.transport == "http" ? srv.url : ([srv.command] + srv.args).joined(separator: " "))
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Button {
+                                        mcpServers.removeAll { $0.name == srv.name }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.borderless)
                                 }
-                                .buttonStyle(.plain)
-                            }
-                            Text("Allow: \(srv.allowTools.joined(separator: ", "))  ·  JIT: \(srv.jitTools.joined(separator: ", "))  ·  Deny: \(srv.denyTools.joined(separator: ", "))")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(VaultTheme.mutedText)
 
-                            if let pins = store.pinnedMcpTools[srv.name.lowercased()], !pins.isEmpty {
-                                Text("Pinned SHA-256 Schemas (\(pins.count)): " + pins.map { "\($0.name) [\($0.sha256Pin.prefix(8))]" }.joined(separator: ", "))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(VaultTheme.sealEmerald)
+                                Text("Allow: \(srv.allowTools.joined(separator: ", ")) · JIT: \(srv.jitTools.joined(separator: ", ")) · Deny: \(srv.denyTools.joined(separator: ", "))")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+
+                                if let pins = store.pinnedMcpTools[srv.name.lowercased()], !pins.isEmpty {
+                                    Text("Pinned SHA-256 schemas (\(pins.count)): " + pins.map { "\($0.name) [\($0.sha256Pin.prefix(8))]" }.joined(separator: ", "))
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(VaultTheme.statusNominal)
+                                }
                             }
+                            .padding(10)
+                            .nativeCard(cornerRadius: 8)
                         }
-                        .padding(10)
-                        .machinedCard(cornerRadius: 8, fill: VaultTheme.cardSurface)
                     }
                 }
+                .padding(8)
             }
-            .padding(8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .machinedCard(cornerRadius: 9, fill: VaultTheme.chamberWell)
+            .nativeCard(cornerRadius: 8, fill: VaultTheme.wellSurface)
         }
     }
 
@@ -683,8 +682,8 @@ struct PolicyStudioSheet: View {
             mcpServers: mcpServers
         )
         if store.saveWorkspacePolicy(update) {
-            saveBanner = "✓ Saved .agentvault.yaml & .agentvault policies"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            saveBanner = "Saved .agentvault.yaml & .agentvault policies"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                 store.showPolicyStudioSheet = false
             }
         } else {
@@ -697,99 +696,125 @@ struct PolicyStudioSheet: View {
 
 struct MenuBarGuardView: View {
     let store: VaultSessionStore
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
+    @State private var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                StatusLED(
+                StatusDot(
                     color: store.activeExfilAlert != nil
-                        ? VaultTheme.killCrimson
-                        : (!store.pendingJitPrompts.isEmpty ? VaultTheme.jitAmber : VaultTheme.sealEmerald),
-                    pulsing: store.phase != .dropChamber
+                        ? VaultTheme.statusDanger
+                        : (!store.pendingJitPrompts.isEmpty ? VaultTheme.statusWarning : VaultTheme.statusNominal)
                 )
-                Text(store.phase == .dropChamber ? "Agent Vault · Standby" : "Sealed · \(store.selectedWorkspaceURL?.lastPathComponent ?? "Active")")
-                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
+                Text(store.phase == .dropChamber ? "Agent Vault" : "Active · \(store.selectedWorkspaceURL?.lastPathComponent ?? "Sandbox")")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
                 Spacer()
+                Text(store.phase == .dropChamber ? "Standby" : "Running")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
-            // In-App + External CLI/MCP Telemetry Summary
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 Label("\(store.swapCount + store.externalSwapCount) Swaps", systemImage: "arrow.left.arrow.right")
-                    .foregroundStyle(VaultTheme.swapCyan)
-                Label("\(store.blockedCount + store.externalBlockedCount) Blocked", systemImage: "shield.lefthalf.filled")
-                    .foregroundStyle((store.blockedCount + store.externalBlockedCount) > 0 ? VaultTheme.killCrimson : VaultTheme.mutedText)
+                    .foregroundStyle(.secondary)
+                Label("\(store.blockedCount + store.externalBlockedCount) Blocked", systemImage: "exclamationmark.shield")
+                    .foregroundStyle((store.blockedCount + store.externalBlockedCount) > 0 ? VaultTheme.statusDanger : .secondary)
             }
-            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+            .font(.caption)
 
             Text(store.phase != .dropChamber ? store.lastStatusLine : store.externalStatusSummary)
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(VaultTheme.mutedText)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
                 .lineLimit(2)
 
             if let prompt = store.pendingJitPrompts.first {
-                Divider().overlay(VaultTheme.hairline)
+                Divider()
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("JIT Approval Needed:")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(VaultTheme.jitAmber)
+                    Text("Approval Needed")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(VaultTheme.statusWarning)
                     Text("\(prompt.envKey) → \(prompt.targetHost)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.white)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.primary)
                         .lineLimit(2)
                     HStack(spacing: 8) {
                         Button("Block") {
                             store.resolveJitPrompt(prompt, allowForSession: false)
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .machinedCard(cornerRadius: 6, fill: VaultTheme.elevatedSurface)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
 
-                        Button("Allow Session") {
+                        Button("Allow for Session") {
                             store.resolveJitPrompt(prompt, allowForSession: true)
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(VaultTheme.jitAmber, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     }
                 }
             }
 
-            Divider().overlay(VaultTheme.hairline)
+            Divider()
 
-            HStack(spacing: 8) {
-                Button("Open Vault Window") {
-                    NSApp.activate(ignoringOtherApps: true)
+            Toggle(isOn: Binding(
+                get: { launchAtLogin },
+                set: { enabled in
+                    do {
+                        if enabled {
+                            try SMAppService.mainApp.register()
+                        } else {
+                            try SMAppService.mainApp.unregister()
+                        }
+                        launchAtLogin = SMAppService.mainApp.status == .enabled
+                    } catch {
+                        launchAtLogin = SMAppService.mainApp.status == .enabled
+                    }
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .machinedCard(cornerRadius: 6, fill: VaultTheme.elevatedSurface)
+            )) {
+                Text("Launch at Login")
+                    .font(.subheadline)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
+            Divider()
+
+            HStack {
+                Button("Open Window") {
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                if store.phase != .dropChamber {
+                    Button("Stop VM", role: .destructive) {
+                        store.emergencyKillAndZeroize()
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(VaultTheme.statusDanger)
+                    .controlSize(.small)
+                }
 
                 Spacer()
 
-                if store.phase != .dropChamber {
-                    Button("Kill & Wipe RAM") {
+                Button("Quit") {
+                    if store.phase != .dropChamber {
                         store.emergencyKillAndZeroize()
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(VaultTheme.killCrimson)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(VaultTheme.killCrimson.opacity(0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    NSApplication.shared.terminate(nil)
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         }
         .padding(14)
-        .frame(width: 330)
-        .background(VaultTheme.cardSurface)
+        .frame(width: 320)
+        .onAppear {
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+        }
     }
 }

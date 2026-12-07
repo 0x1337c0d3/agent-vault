@@ -16,6 +16,7 @@ import base64
 import gzip
 import hashlib
 import io
+import json
 import os
 import stat
 import struct
@@ -85,6 +86,9 @@ class ApkPkg:
         self.name = fields["P"]
         self.version = fields["V"]
         self.checksum = fields.get("C", "")
+        self.license = fields.get("L", "Unknown")
+        self.upstream_url = fields.get("U", "")
+        self.origin = fields.get("o", self.name)
         self.deps = [
             tok.lstrip("!")
             for tok in fields.get("D", "").split()
@@ -103,6 +107,11 @@ class ApkPkg:
     @property
     def url(self) -> str:
         return f"{ALPINE_MIRROR}/{self.repo}/{self.arch}/{self.filename}"
+
+    @property
+    def alpine_aport_url(self) -> str:
+        branch_slug = f"{ALPINE_BRANCH.lstrip('v')}-stable"
+        return f"https://gitlab.alpinelinux.org/alpine/aports/-/tree/{branch_slug}/{self.repo}/{self.origin}"
 
 
 def fetch_bytes(url: str, cache_path: Path, expected_q1_sha1: Optional[str] = None) -> bytes:
@@ -811,6 +820,31 @@ def main() -> None:
         f"==> Done! Kernel: {vmlinuz_out.stat().st_size / (1024*1024):.1f} MiB | "
         f"Initramfs: {initramfs_out.stat().st_size / (1024*1024):.1f} MiB"
     )
+
+    manifest_pkgs = sorted([kernel_pkg, *userland_closure], key=lambda p: p.name)
+    manifest_data = {
+        "alpineBranch": ALPINE_BRANCH,
+        "architecture": arch,
+        "kernelPackage": kernel_pkg.name,
+        "kernelVersion": kernel_pkg.version,
+        "kernelLicense": kernel_pkg.license,
+        "kernelBytes": vmlinuz_out.stat().st_size,
+        "initramfsBytes": initramfs_out.stat().st_size,
+        "packages": [
+            {
+                "name": p.name,
+                "version": p.version,
+                "license": p.license,
+                "upstreamUrl": p.upstream_url,
+                "sourceUrl": p.alpine_aport_url,
+                "apkUrl": p.url,
+            }
+            for p in manifest_pkgs
+        ],
+    }
+    manifest_out = out_dir / "guest-manifest.json"
+    manifest_out.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
+    print(f"==> Wrote guest attribution manifest: {manifest_out} ({len(manifest_pkgs)} packages)")
 
 
 if __name__ == "__main__":

@@ -308,8 +308,8 @@ mod tests {
             "\x1b_Gi=31,s=1,v=1;AAAA\x1b\\",                        // APC graphics/command string
             "\x1b[6n",                                              // DSR cursor position query
             "\x1b[>0c",                                             // DA2 query
-            "\x1b[2 q",                                             // Safe DECSCUSR steady block cursor!
-            "\x1b]2;Agent Vault · /work\x07",                       // Safe OSC 2 window title!
+            "\x1b[2 q",                       // Safe DECSCUSR steady block cursor!
+            "\x1b]2;Agent Vault · /work\x07", // Safe OSC 2 window title!
             "Done."
         );
 

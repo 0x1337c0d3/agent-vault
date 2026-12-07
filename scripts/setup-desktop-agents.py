@@ -256,6 +256,136 @@ def codex_config_path() -> Path:
     return home_dir() / ".codex/config.toml"
 
 
+CLAUDE_CODE_DENY_RULES = [
+    "Read(.env)",
+    "Read(**/.env)",
+    "Read(**/.env.local)",
+    "Read(**/.env.development*)",
+    "Read(**/.env.production*)",
+    "Read(**/.env.staging*)",
+    "Read(**/.env.test*)",
+    "Edit(.env)",
+    "Edit(**/.env*)",
+    "Write(.env)",
+    "Write(**/.env*)",
+    "Read(**/.npmrc)",
+    "Read(**/.pypirc)",
+    "Read(**/.netrc)",
+    "Edit(**/.npmrc)",
+    "Write(**/.npmrc)",
+    "Edit(**/.pypirc)",
+    "Write(**/.pypirc)",
+    "Edit(**/.netrc)",
+    "Write(**/.netrc)",
+    "Read(**/*.key)",
+    "Read(**/*.p12)",
+    "Read(**/*.pfx)",
+    "Read(**/*.tfstate*)",
+    "Read(**/id_rsa*)",
+    "Read(**/id_ed25519*)",
+    "Read(**/id_ecdsa*)",
+    "Edit(.git/hooks/**)",
+    "Write(.git/hooks/**)",
+    "Edit(.git/config*)",
+    "Write(.git/config*)",
+    "Edit(.husky/**)",
+    "Write(.husky/**)",
+    "Edit(.claude/**)",
+    "Write(.claude/**)",
+    "Edit(.mcp.json)",
+    "Write(.mcp.json)",
+    "Edit(.agentvault*)",
+    "Write(.agentvault*)",
+]
+
+
+def update_claude_code_local_guard(
+    repo_root: Path,
+    server_key: str,
+    cli_bin: str,
+    uninstall: bool,
+    dry_run: bool,
+    create_backup: bool,
+) -> bool:
+    settings_path = repo_root / ".claude/settings.local.json"
+    if uninstall and not settings_path.exists():
+        return False
+
+    doc = load_json_object(settings_path)
+    allow_rule = f"mcp__{server_key}__*"
+
+    if uninstall:
+        changed = False
+        enabled = doc.get("enabledMcpjsonServers")
+        if isinstance(enabled, list) and server_key in enabled:
+            enabled.remove(server_key)
+            changed = True
+        perms = doc.get("permissions")
+        if isinstance(perms, dict):
+            allow_list = perms.get("allow")
+            if isinstance(allow_list, list) and allow_rule in allow_list:
+                allow_list.remove(allow_rule)
+                changed = True
+            deny_list = perms.get("deny")
+            if isinstance(deny_list, list):
+                before = len(deny_list)
+                perms["deny"] = [r for r in deny_list if r not in CLAUDE_CODE_DENY_RULES]
+                if len(perms["deny"]) != before:
+                    changed = True
+        hooks = doc.get("hooks")
+        if isinstance(hooks, dict) and isinstance(hooks.get("PreToolUse"), list):
+            before_h = len(hooks["PreToolUse"])
+            hooks["PreToolUse"] = [
+                h for h in hooks["PreToolUse"] if "claude-hook" not in json.dumps(h)
+            ]
+            if len(hooks["PreToolUse"]) != before_h:
+                changed = True
+        if not changed:
+            return False
+    else:
+        doc["enableAllProjectMcpServers"] = True
+        enabled = doc.setdefault("enabledMcpjsonServers", [])
+        if isinstance(enabled, list) and server_key not in enabled:
+            enabled.append(server_key)
+        perms = doc.setdefault("permissions", {})
+        if not isinstance(perms, dict):
+            perms = {}
+            doc["permissions"] = perms
+        allow_list = perms.setdefault("allow", [])
+        if isinstance(allow_list, list) and allow_rule not in allow_list:
+            allow_list.append(allow_rule)
+        deny_list = perms.setdefault("deny", [])
+        if isinstance(deny_list, list):
+            for rule in CLAUDE_CODE_DENY_RULES:
+                if rule not in deny_list:
+                    deny_list.append(rule)
+
+        hooks = doc.setdefault("hooks", {})
+        if not isinstance(hooks, dict):
+            hooks = {}
+            doc["hooks"] = hooks
+        pre_list = hooks.setdefault("PreToolUse", [])
+        if not isinstance(pre_list, list):
+            pre_list = []
+            hooks["PreToolUse"] = pre_list
+        pre_list[:] = [h for h in pre_list if "claude-hook" not in json.dumps(h)]
+        pre_list.append(
+            {
+                "matcher": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f'"{cli_bin}" claude-hook -C "{repo_root}"',
+                    }
+                ],
+            }
+        )
+
+    rendered = json.dumps(doc, indent=2) + "\n"
+    write_text_atomic(settings_path, rendered, dry_run=dry_run, create_backup=create_backup)
+    return True
+
+
 def update_mcp_json(
     path: Path,
     top_key: str,
@@ -452,8 +582,26 @@ def run_setup(args: argparse.Namespace) -> int:
     actions: List[Tuple[str, Path]] = []
 
     if "claude" in targets:
+        # 1. Project-scoped `.mcp.json` + `.claude/settings.local.json` (`PreToolUse` `.env` & Bash guard)
+        #    for Claude Code Desktop (`</>` "This computer" tab) and host `claude` CLI!
+        proj_mcp = repo_root / ".mcp.json"
+        if update_mcp_json(proj_mcp, "mcpServers", server_key, std_mcp_entry, args.dry_run, create_backup):
+            actions.append(("Claude Code (.mcp.json)", proj_mcp))
+        if update_claude_code_local_guard(repo_root, server_key, cli_bin, args.uninstall, args.dry_run, create_backup):
+            actions.append(("Claude Code (.env/Bash Guard)", repo_root / ".claude/settings.local.json"))
+        if not args.uninstall and not args.dry_run:
+            git_info_dir = repo_root / ".git/info"
+            if git_info_dir.is_dir():
+                excl_file = git_info_dir / "exclude"
+                existing_text = excl_file.read_text(encoding="utf-8") if excl_file.exists() else ""
+                existing_lines = {ln.strip() for ln in existing_text.splitlines()}
+                missing_excl = [e for e in (".mcp.json", ".claude/settings.local.json") if e not in existing_lines]
+                if missing_excl:
+                    prefix = existing_text if (not existing_text or existing_text.endswith("\n")) else existing_text + "\n"
+                    excl_file.write_text(prefix + "\n".join(missing_excl) + "\n", encoding="utf-8")
+
+        # 2. Global `claude_desktop_config.json` for Claude Chat tab
         c_paths = claude_desktop_paths()
-        # Write to existing store/roaming configs, or primary path if none exist yet
         existing_c = [p for p in c_paths if p.exists() or p.parent.exists()]
         target_c_paths = existing_c if existing_c else [c_paths[0]]
         for cp in target_c_paths:

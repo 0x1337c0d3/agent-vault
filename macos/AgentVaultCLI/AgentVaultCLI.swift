@@ -88,6 +88,7 @@ struct CLIOptions {
     var verboseBoot: Bool = false
     var statusOnly: Bool = false
     var mcpMode: Bool = false
+    var claudeHookMode: Bool = false
     var stdioExecMode: Bool = false
     var sshStdioMode: Bool = false
     var logsMode: Bool = false
@@ -106,6 +107,7 @@ private func printHelp() {
     \u{001B}[1mUSAGE:\u{001B}[0m
       agent-vault [options] [--] [command [args...]]
       agent-vault mcp [-C <dir>]
+      agent-vault claude-hook [-C <dir>]
       agent-vault exec [--stdio] [-C <dir>] [--] <command> [args...]
       agent-vault ssh-stdio [-C <dir>]
       agent-vault status [-C <dir>]
@@ -142,6 +144,32 @@ private func parseCLIArguments() -> CLIOptions {
     var opts = CLIOptions(workspaceDir: cwd)
 
     let rawArgs = Array(CommandLine.arguments.dropFirst())
+    if rawArgs.first == "claude-hook" {
+        opts.claudeHookMode = true
+        opts.quiet = true
+        var idx = 1
+        while idx < rawArgs.count {
+            let arg = rawArgs[idx]
+            switch arg {
+            case "-h", "--help":
+                printHelp()
+                exit(0)
+            case "-C", "--dir":
+                guard idx + 1 < rawArgs.count else {
+                    fputs("error: \(arg) requires a directory path\n", stderr)
+                    exit(2)
+                }
+                let expanded = (rawArgs[idx + 1] as NSString).expandingTildeInPath
+                opts.workspaceDir = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+                opts.hasExplicitDir = true
+                idx += 2
+            default:
+                idx += 1
+            }
+        }
+        return opts
+    }
+
     if rawArgs.first == "mcp" {
         opts.mcpMode = true
         opts.quiet = true
@@ -656,15 +684,86 @@ private func printStatusReport(dir: URL, manifest: CLIManifest) {
     }
 }
 
+// MARK: - App Group Shared Container & Security-Scoped Workspace Helpers (MAS Companion CLI)
+
+private struct SharedWorkspaceBookmarkRecord: Decodable {
+    let path: String
+    let bookmarkData: Data
+}
+
+private func resolveBundledSharedDirectory() -> URL? {
+    if let envShared = ProcessInfo.processInfo.environment["AGENT_VAULT_SHARED_DIR"],
+       !envShared.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+        let dir = URL(fileURLWithPath: (envShared as NSString).expandingTildeInPath, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    let execURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    let contentsDir = execURL.deletingLastPathComponent().deletingLastPathComponent()
+    let infoPlistURL = contentsDir.appendingPathComponent("Info.plist", isDirectory: false)
+    if let dict = NSDictionary(contentsOf: infoPlistURL) as? [String: Any],
+       let rawGroup = dict["AgentVaultAppGroup"] as? String
+    {
+        let groupId = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !groupId.isEmpty,
+           !groupId.hasPrefix("."),
+           !groupId.contains("$("),
+           let groupContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupId)
+        {
+            let dir = groupContainer
+                .appendingPathComponent("Library/Application Support/AgentVault", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            setenv("AGENT_VAULT_SHARED_DIR", dir.path, 1)
+            return dir
+        }
+    }
+    return nil
+}
+
+/// When the CLI is invoked inside a Mac App Store App Sandbox, unlocks any matching workspace
+/// security-scoped bookmark previously authorized via `AgentVault.app`.
+private func unlockSharedWorkspaceBookmarkIfNeeded(for targetURL: URL, sharedDir: URL?) -> URL? {
+    guard let sharedDir else { return nil }
+    let bookmarksFile = sharedDir.appendingPathComponent("authorized-workspaces.json", isDirectory: false)
+    guard let raw = try? Data(contentsOf: bookmarksFile),
+          let items = try? JSONDecoder().decode([SharedWorkspaceBookmarkRecord].self, from: raw)
+    else {
+        return nil
+    }
+    let stdTarget = targetURL.standardizedFileURL.path
+    for item in items {
+        let candidate = URL(fileURLWithPath: item.path).standardizedFileURL.path
+        if stdTarget == candidate || stdTarget.hasPrefix(candidate + "/") {
+            var isStale = false
+            if let resolved = try? URL(
+                resolvingBookmarkData: item.bookmarkData,
+                options: [.withSecurityScope],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ), resolved.startAccessingSecurityScopedResource() {
+                return resolved
+            }
+        }
+    }
+    return nil
+}
+
 // MARK: - Guest Image & Persistent Tools Disk Resolution
 
 private func ensureToolsSparseDisk() throws -> URL {
     if let customDisk = ProcessInfo.processInfo.environment["AGENT_VAULT_TOOLS_DISK"], !customDisk.isEmpty {
         return URL(fileURLWithPath: (customDisk as NSString).expandingTildeInPath, isDirectory: false)
     }
-    let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-    let vaultDir = appSupport.appendingPathComponent("AgentVault", isDirectory: true)
-    try FileManager.default.createDirectory(at: vaultDir, withIntermediateDirectories: true)
+    let vaultDir: URL
+    if let sharedDir = resolveBundledSharedDirectory() {
+        vaultDir = sharedDir
+    } else {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        vaultDir = appSupport.appendingPathComponent("AgentVault", isDirectory: true)
+        try FileManager.default.createDirectory(at: vaultDir, withIntermediateDirectories: true)
+    }
     let diskURL = vaultDir.appendingPathComponent("agent-tools.img", isDirectory: false)
 
     if !FileManager.default.fileExists(atPath: diskURL.path) {
@@ -681,12 +780,38 @@ private func ensureToolsSparseDisk() throws -> URL {
     return diskURL
 }
 
+private func sweepStaleToolsClones(in dir: URL) {
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
+    let prefix = "agent-tools-cow-"
+    for name in names where name.hasPrefix(prefix) && name.hasSuffix(".img") {
+        let body = name.dropFirst(prefix.count).dropLast(4)
+        let pidToken = body.split(separator: "-", maxSplits: 1).first.map(String.init) ?? String(body)
+        if let pid = pid_t(pidToken), pid > 0, pid != getpid() {
+            if Darwin.kill(pid, 0) != 0 && errno == ESRCH {
+                let staleURL = dir.appendingPathComponent(name, isDirectory: false)
+                _ = staleURL.path.withCString { Darwin.unlink($0) }
+            }
+        }
+    }
+}
+
+/// Acquires a persistent exclusive advisory lock on `agent-tools.img.lock` kept open for the
+/// entire VM lifetime so concurrent startups never suffer a TOCTOU race before `vm.start`.
+private func acquirePrimaryToolsDiskLock(for baseDiskURL: URL) -> Int32 {
+    let lockURL = URL(fileURLWithPath: baseDiskURL.path + ".lock", isDirectory: false)
+    return lockURL.path.withCString {
+        Darwin.open($0, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, S_IRUSR | S_IWUSR)
+    }
+}
+
 /// Creates an instant zero-copy APFS CoW clone (`clonefile`) when another `agent-vault` VM
-/// already holds the exclusive lock on `agent-tools.img` (enabling multiple Ghostty tabs).
+/// already holds the exclusive lock on `agent-tools.img` or when running headless `mcp`/`exec`.
 private func createEphemeralToolsClone(from baseDiskURL: URL) throws -> URL {
-    let cloneURL = baseDiskURL
-        .deletingLastPathComponent()
-        .appendingPathComponent("agent-tools-cow-\(getpid()).img", isDirectory: false)
+    let dir = baseDiskURL.deletingLastPathComponent()
+    sweepStaleToolsClones(in: dir)
+    let suffix = UUID().uuidString.prefix(8).lowercased()
+    let cloneURL = dir
+        .appendingPathComponent("agent-tools-cow-\(getpid())-\(suffix).img", isDirectory: false)
     _ = cloneURL.path.withCString { Darwin.unlink($0) }
     let rc = baseDiskURL.path.withCString { src in
         cloneURL.path.withCString { dst in
@@ -1044,7 +1169,28 @@ enum AgentVaultCLI {
     }
 
     nonisolated private static func runCLI() -> Never {
+        let sharedDir = resolveBundledSharedDirectory()
         let opts = parseCLIArguments()
+
+        if opts.claudeHookMode {
+            let unlockedHookURL = unlockSharedWorkspaceBookmarkIfNeeded(for: opts.workspaceDir, sharedDir: sharedDir)
+            _ = unlockedHookURL
+            let stdinData = FileHandle.standardInput.readDataToEndOfFile()
+            let stdinStr = String(data: stdinData, encoding: .utf8) ?? ""
+            let denyPtr = opts.workspaceDir.path.withCString { cRoot in
+                stdinStr.withCString { cJson in
+                    vault_evaluate_claude_hook(cRoot, cJson)
+                }
+            }
+            if let denyPtr {
+                let msg = String(cString: denyPtr)
+                vault_string_free(denyPtr)
+                fputs("\(msg)\n", stderr)
+                exit(2)
+            }
+            exit(0)
+        }
+
         let isHeadlessPipeMode = opts.mcpMode || opts.stdioExecMode || opts.sshStdioMode
         if !isHeadlessPipeMode {
             healCookedTerminalIfBroken()
@@ -1054,14 +1200,23 @@ enum AgentVaultCLI {
             runAuditLogsCommand(opts: opts)
         }
 
+        let unlockedBookmarkURL = unlockSharedWorkspaceBookmarkIfNeeded(for: opts.workspaceDir, sharedDir: sharedDir)
+        _ = unlockedBookmarkURL // keep security-scoped access alive for process lifetime
+
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: opts.workspaceDir.path, isDirectory: &isDir), isDir.boolValue else {
             fputs("agent-vault: directory not found: \(opts.workspaceDir.path)\n", stderr)
+            if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil {
+                fputs("hint: In the Mac App Store build, open '\(opts.workspaceDir.path)' once in AgentVault.app to grant sandbox folder access.\n", stderr)
+            }
             exit(1)
         }
 
         guard let manifest = scanManifest(at: opts.workspaceDir) else {
             fputs("agent-vault: failed to scan workspace \(opts.workspaceDir.path)\n", stderr)
+            if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil {
+                fputs("hint: Open '\(opts.workspaceDir.path)' once in AgentVault.app to grant Mac App Store sandbox permission.\n", stderr)
+            }
             exit(1)
         }
 
@@ -1160,45 +1315,60 @@ enum AgentVaultCLI {
         config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 
         var ephemeralCloneURL: URL?
-        let probeFd = toolsDiskURL.path.withCString { Darwin.open($0, O_RDWR | O_EXLOCK | O_NONBLOCK) }
-        let effectiveDiskURL: URL
-        let diskSyncMode: VZDiskImageSynchronizationMode
-        if probeFd >= 0 {
-            Darwin.close(probeFd)
-            effectiveDiskURL = toolsDiskURL
-            diskSyncMode = .fsync
-        } else {
-            // Another Ghostty tab or AgentVault.app already holds `O_EXLOCK` on `agent-tools.img` —
-            // create an instant zero-copy APFS CoW clone (`clonefile`) so concurrent VMs boot cleanly!
+        var toolsLockFd: Int32 = -1
+        let releaseToolsResources = {
+            if let cow = ephemeralCloneURL {
+                try? FileManager.default.removeItem(at: cow)
+            }
+            if toolsLockFd >= 0 {
+                Darwin.close(toolsLockFd)
+                toolsLockFd = -1
+            }
+        }
+
+        // Headless `mcp` and `exec` VMs always boot from a zero-copy APFS CoW clone so:
+        // 1. Concurrent Claude Desktop MCP spawns (Chat + Cowork/Code shared-pool) never collide.
+        // 2. Background MCP daemons never starve interactive `agent-vault claude` sessions from
+        //    persisting `/root/.claude` credentials and history onto `agent-tools.img`.
+        let preferEphemeralClone = opts.mcpMode || opts.stdioExecMode
+        var diskAttachment: VZDiskImageStorageDeviceAttachment?
+
+        if !preferEphemeralClone {
+            let lockFd = acquirePrimaryToolsDiskLock(for: toolsDiskURL)
+            if lockFd >= 0 {
+                if let primaryAttachment = try? VZDiskImageStorageDeviceAttachment(
+                    url: toolsDiskURL,
+                    readOnly: false,
+                    cachingMode: .cached,
+                    synchronizationMode: .fsync
+                ) {
+                    toolsLockFd = lockFd
+                    diskAttachment = primaryAttachment
+                } else {
+                    Darwin.close(lockFd)
+                }
+            }
+        }
+
+        if diskAttachment == nil {
             do {
                 let cowURL = try createEphemeralToolsClone(from: toolsDiskURL)
                 ephemeralCloneURL = cowURL
-                effectiveDiskURL = cowURL
-                diskSyncMode = .none
+                diskAttachment = try VZDiskImageStorageDeviceAttachment(
+                    url: cowURL,
+                    readOnly: false,
+                    cachingMode: .cached,
+                    synchronizationMode: .none
+                )
             } catch {
+                releaseToolsResources()
                 vault_session_destroy(createdSession)
-                fputs("agent-vault: failed to clone busy tools disk: \(error.localizedDescription)\n", stderr)
+                fputs("agent-vault: failed to attach sparse tools disk: \(error.localizedDescription)\n", stderr)
                 exit(1)
             }
         }
 
-        let diskAttachment: VZDiskImageStorageDeviceAttachment
-        do {
-            diskAttachment = try VZDiskImageStorageDeviceAttachment(
-                url: effectiveDiskURL,
-                readOnly: false,
-                cachingMode: .cached,
-                synchronizationMode: diskSyncMode
-            )
-        } catch {
-            if let cow = ephemeralCloneURL {
-                try? FileManager.default.removeItem(at: cow)
-            }
-            vault_session_destroy(createdSession)
-            fputs("agent-vault: failed to attach sparse tools disk: \(error.localizedDescription)\n", stderr)
-            exit(1)
-        }
-        let blockDev = VZVirtioBlockDeviceConfiguration(attachment: diskAttachment)
+        let blockDev = VZVirtioBlockDeviceConfiguration(attachment: diskAttachment!)
         blockDev.blockDeviceIdentifier = "agent-tools"
         config.storageDevices = [blockDev]
 
@@ -1233,13 +1403,14 @@ enum AgentVaultCLI {
         do {
             try config.validate()
         } catch {
+            releaseToolsResources()
             vault_session_destroy(createdSession)
             fputs("agent-vault: invalid VM configuration: \(error.localizedDescription)\n", stderr)
             exit(1)
         }
 
         final class VMBootState: @unchecked Sendable {
-            let config: VZVirtualMachineConfiguration
+            var config: VZVirtualMachineConfiguration
             let socketListener: VZVirtioSocketListener
             var vm: VZVirtualMachine?
             var bootError: Error?
@@ -1254,31 +1425,58 @@ enum AgentVaultCLI {
         socketListener.delegate = coordinator
         let bootState = VMBootState(config: config, socketListener: socketListener)
 
-        let startSem = DispatchSemaphore(value: 0)
-
-        vmQueue.async {
-            let vm = VZVirtualMachine(configuration: bootState.config, queue: vmQueue)
-            vm.delegate = coordinator
-            bootState.vm = vm
-            if let sock = vm.socketDevices.first as? VZVirtioSocketDevice {
-                sock.setSocketListener(bootState.socketListener, forPort: UInt32(PORT_FS_9P))
-                sock.setSocketListener(bootState.socketListener, forPort: UInt32(PORT_PROXY))
-                sock.setSocketListener(bootState.socketListener, forPort: UInt32(PORT_CONTROL_PTY))
-            }
-            vm.start { result in
-                if case let .failure(err) = result {
-                    bootState.bootError = err
+        let attemptStartVM = {
+            let startSem = DispatchSemaphore(value: 0)
+            vmQueue.async {
+                bootState.bootError = nil
+                let vm = VZVirtualMachine(configuration: bootState.config, queue: vmQueue)
+                vm.delegate = coordinator
+                bootState.vm = vm
+                if let sock = vm.socketDevices.first as? VZVirtioSocketDevice {
+                    sock.setSocketListener(bootState.socketListener, forPort: UInt32(PORT_FS_9P))
+                    sock.setSocketListener(bootState.socketListener, forPort: UInt32(PORT_PROXY))
+                    sock.setSocketListener(bootState.socketListener, forPort: UInt32(PORT_CONTROL_PTY))
                 }
-                startSem.signal()
+                vm.start { result in
+                    if case let .failure(err) = result {
+                        bootState.bootError = err
+                    }
+                    startSem.signal()
+                }
+            }
+            startSem.wait()
+        }
+
+        attemptStartVM()
+
+        // If `vm.start` rejected the primary `agent-tools.img` (e.g. held by a pre-lockfile VM),
+        // fall back seamlessly to an instant APFS CoW clone instead of aborting.
+        if bootState.bootError != nil && ephemeralCloneURL == nil {
+            if toolsLockFd >= 0 {
+                Darwin.close(toolsLockFd)
+                toolsLockFd = -1
+            }
+            if let cowURL = try? createEphemeralToolsClone(from: toolsDiskURL),
+               let cowAttach = try? VZDiskImageStorageDeviceAttachment(
+                   url: cowURL,
+                   readOnly: false,
+                   cachingMode: .cached,
+                   synchronizationMode: .none
+               )
+            {
+                ephemeralCloneURL = cowURL
+                let cowBlock = VZVirtioBlockDeviceConfiguration(attachment: cowAttach)
+                cowBlock.blockDeviceIdentifier = "agent-tools"
+                bootState.config.storageDevices = [cowBlock]
+                if (try? bootState.config.validate()) != nil {
+                    attemptStartVM()
+                }
             }
         }
-        startSem.wait()
 
         if let bootError = bootState.bootError {
             vault_session_destroy(createdSession)
-            if let cow = ephemeralCloneURL {
-                try? FileManager.default.removeItem(at: cow)
-            }
+            releaseToolsResources()
             fputs("agent-vault: failed to boot VM: \(bootError.localizedDescription)\n", stderr)
             exit(1)
         }
@@ -1291,6 +1489,7 @@ enum AgentVaultCLI {
                 guard let pubPtr = vault_ensure_host_ssh_pubkey() else {
                     fputs("agent-vault: failed to prepare host SSH keypair\n", stderr)
                     vault_session_destroy(createdSession)
+                    releaseToolsResources()
                     exit(1)
                 }
                 let pubKey = String(cString: pubPtr)
@@ -1329,9 +1528,7 @@ enum AgentVaultCLI {
             for c in all { c.close() }
 
             vault_session_destroy(createdSession)
-            if let cow = ephemeralCloneURL {
-                try? FileManager.default.removeItem(at: cow)
-            }
+            releaseToolsResources()
             exit(pipeExitCode)
         }
 
@@ -1397,9 +1594,7 @@ enum AgentVaultCLI {
         coordinator.lock.unlock()
 
         vault_session_destroy(createdSession)
-        if let cow = ephemeralCloneURL {
-            try? FileManager.default.removeItem(at: cow)
-        }
+        releaseToolsResources()
 
         if !opts.quiet {
             for note in blockedNotes {

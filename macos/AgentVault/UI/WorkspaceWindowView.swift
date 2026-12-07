@@ -21,13 +21,15 @@ struct WorkspaceWindowView: View {
 
             JitApprovalBannerStack(store: store)
         }
-        .background(Color(nsColor: VaultTheme.terminalBackground))
+        .background(
+            store.launchTarget == .mcpGuard
+                ? VaultTheme.windowBackground
+                : Color(nsColor: VaultTheme.terminalBackground)
+        )
+        .navigationTitle(store.selectedWorkspaceURL?.lastPathComponent ?? "Agent Vault")
+        .navigationSubtitle(isLoopback ? "Loopback Preview · vsock:5002" : "Zero-NIC Linux Sandbox · /work")
         .toolbar {
-            ToolbarItem(placement: .navigation) {
-                vaultSealPill
-            }
-
-            ToolbarItem(placement: .principal) {
+            ToolbarItem(placement: .status) {
                 telemetryCounterButton
             }
 
@@ -35,30 +37,23 @@ struct WorkspaceWindowView: View {
                 Button {
                     store.showIdeConnectorsSheet = true
                 } label: {
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(VaultTheme.swapCyan)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .machinedCard(cornerRadius: 7, fill: VaultTheme.cardSurface)
+                    Label("Connect IDE", systemImage: "point.3.connected.trianglepath.dotted")
                 }
-                .buttonStyle(.plain)
-                .help("Connect Claude Desktop, Cursor, VS Code, or Zed")
+                .help("Connect Claude Desktop, Cursor, VS Code, or Remote-SSH")
 
                 Button {
                     store.showPolicyStudioSheet = true
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .machinedCard(cornerRadius: 7, fill: VaultTheme.cardSurface)
+                    Label("Policy", systemImage: "slider.horizontal.3")
                 }
-                .buttonStyle(.plain)
                 .help("Open Egress & MCP Policy Studio")
 
-                emergencyKillButton
+                Button(role: .destructive) {
+                    store.emergencyKillAndZeroize()
+                } label: {
+                    Label("Stop", systemImage: "stop.circle")
+                }
+                .help("Stop VM and wipe all real secrets from host RAM (⇧⌘K)")
             }
         }
         .sheet(isPresented: $store.showDiagnosticsSheet) {
@@ -73,66 +68,45 @@ struct WorkspaceWindowView: View {
     }
 
     private var ideGuardWorkspacePanel: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             Spacer()
+
             Image(systemName: "point.3.connected.trianglepath.dotted")
-                .font(.system(size: 32, weight: .medium))
-                .foregroundStyle(VaultTheme.swapCyan)
+                .font(.system(size: 40, weight: .regular))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(Color.accentColor)
 
-            Text("Warm Zero-NIC MicroVM Active (IDE / MCP Guard Mode)")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
+            Text("IDE & MCP Sandbox Active")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.primary)
 
-            Text("Serving `/work` + `/mcp` 9P mounts and structured `vsock:5002` exec while monitoring live swaps, MCP pins, and JIT approvals.")
-                .font(.system(size: 12))
-                .foregroundStyle(VaultTheme.mutedText)
+            Text("Serving `/work` and `/mcp` 9P mounts over `vsock` while monitoring credential swaps, MCP tool pins, and Just-in-Time approvals.")
+                .font(.body)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 480)
+                .frame(maxWidth: 460)
 
             HStack(spacing: 10) {
-                Button("Connect Claude Desktop / Cursor / Zed…") {
+                Button("Connect Desktop App or IDE…") {
                     store.showIdeConnectorsSheet = true
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.black)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(VaultTheme.sealEmerald, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
 
                 Button("Policy Studio…") {
                     store.showPolicyStudioSheet = true
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .machinedCard(cornerRadius: 8, fill: VaultTheme.elevatedSurface)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
+            .padding(.top, 4)
+
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Unified Instrument Toolbar Items
-
-    private var vaultSealPill: some View {
-        HStack(spacing: 7) {
-            StatusLED(color: isLoopback ? VaultTheme.swapCyan : VaultTheme.sealEmerald, pulsing: true)
-
-            Text(store.selectedWorkspaceURL?.lastPathComponent ?? "workspace")
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white)
-
-            Text(isLoopback ? "Loopback · vsock:5002" : "Sealed · Zero NIC")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(VaultTheme.mutedText)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .machinedCard(cornerRadius: 8, fill: VaultTheme.cardSurface)
-    }
+    // MARK: - Native Toolbar Activity Pill
 
     private var telemetryCounterButton: some View {
         let canaryCount = store.manifest?.secrets.count ?? 0
@@ -140,84 +114,68 @@ struct WorkspaceWindowView: View {
         return Button {
             store.showWireInspector.toggle()
         } label: {
-            HStack(spacing: 10) {
-                Label("\(canaryCount) Canaries", systemImage: "key.horizontal.fill")
-                    .foregroundStyle(.white.opacity(0.9))
+            HStack(spacing: 8) {
+                StatusDot(
+                    color: store.blockedCount > 0
+                        ? VaultTheme.statusDanger
+                        : (isLoopback ? VaultTheme.statusInfo : VaultTheme.statusNominal)
+                )
 
-                Text("·").foregroundStyle(VaultTheme.subtleText)
+                Text("\(canaryCount) Canaries")
+                    .foregroundStyle(.primary)
+
+                Text("·").foregroundStyle(.tertiary)
 
                 Text("\(store.swapCount) Swaps")
-                    .foregroundStyle(VaultTheme.swapCyan)
+                    .foregroundStyle(.secondary)
 
-                Text("·").foregroundStyle(VaultTheme.subtleText)
-
-                Text("\(store.blockedCount) Blocked")
-                    .foregroundStyle(store.blockedCount > 0 ? VaultTheme.killCrimson : VaultTheme.mutedText)
+                if store.blockedCount > 0 {
+                    Text("·").foregroundStyle(.tertiary)
+                    Text("\(store.blockedCount) Blocked")
+                        .foregroundStyle(VaultTheme.statusDanger)
+                        .fontWeight(.medium)
+                }
             }
-            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-            .padding(.horizontal, 12)
+            .font(.caption)
+            .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .machinedCard(cornerRadius: 8, fill: VaultTheme.cardSurface)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("Inspect live wire & security events")
         .popover(isPresented: $store.showWireInspector, arrowEdge: .bottom) {
             WireInspectorPopover(store: store)
         }
     }
 
-    private var emergencyKillButton: some View {
-        Button {
-            store.emergencyKillAndZeroize()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "power.dotted")
-                    .font(.system(size: 11, weight: .bold))
-                Text("Kill & Wipe")
-                    .font(.system(size: 11.5, weight: .semibold))
-            }
-            .foregroundStyle(VaultTheme.killCrimson)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(VaultTheme.killCrimson.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(VaultTheme.killCrimson.opacity(0.35), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .help("Immediately halt VM and Zeroize all real secrets in host RAM (⇧⌘K)")
-    }
-
-    // MARK: - Quiet Bottom Status Strip (`⌘/`)
+    // MARK: - Quiet Bottom Status Bar (`⌘/`)
 
     private var bottomTelemetryStrip: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 10))
-                .foregroundStyle(VaultTheme.swapCyan)
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                StatusDot(color: store.guestReady ? VaultTheme.statusNominal : VaultTheme.statusWarning)
 
-            Text(store.lastStatusLine)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(VaultTheme.mutedText)
-                .lineLimit(1)
+                Text(store.lastStatusLine)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
 
-            Spacer()
+                Spacer()
 
-            if store.filteredEscapesCount > 0 {
-                Text("OSC/CSI scrubbed: \(store.filteredEscapesCount)")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(VaultTheme.jitAmber)
+                if store.filteredEscapesCount > 0 {
+                    Text("Filtered escapes: \(store.filteredEscapesCount)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(VaultTheme.statusWarning)
+                }
+
+                Text("/work")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
             }
-
-            Text("/work")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(VaultTheme.subtleText)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 24)
-        .background(VaultTheme.chamberWell)
-        .overlay(alignment: .top) {
-            Rectangle().fill(VaultTheme.hairline).frame(height: 1)
+            .padding(.horizontal, 12)
+            .frame(height: 24)
+            .background(.bar)
         }
     }
 
@@ -227,8 +185,8 @@ struct WorkspaceWindowView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Kernel & Guest Daemon Diagnostics (hvc0)")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
                 Spacer()
                 Button("Done") {
                     store.showDiagnosticsSheet = false
@@ -238,16 +196,15 @@ struct WorkspaceWindowView: View {
 
             ScrollView {
                 Text(store.bootDiagnosticsLog.isEmpty ? "No hvc0 console output recorded." : store.bootDiagnosticsLog)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.88))
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
+                    .padding(10)
             }
-            .padding(10)
-            .machinedCard(cornerRadius: 8, fill: VaultTheme.chamberWell)
+            .nativeCard(cornerRadius: 8, fill: VaultTheme.wellSurface)
         }
-        .padding(18)
+        .padding(20)
         .frame(width: 620, height: 380)
-        .background(VaultTheme.canvasBackground)
     }
 }

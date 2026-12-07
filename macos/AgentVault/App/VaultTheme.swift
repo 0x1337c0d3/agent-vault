@@ -1,33 +1,42 @@
 import AppKit
 import SwiftUI
 
-/// "Tactile Vault" design tokens — warm anodized graphite, hairline machined borders,
-/// physical LED indicators, and monospaced instrument typography.
+/// Native macOS semantic design tokens & lightweight card helpers.
+/// Adapts automatically to macOS Light Mode, Dark Mode, Increased Contrast, and user Accent Color.
 enum VaultTheme {
-    // Surfaces
-    static let canvasBackground = Color(red: 0.075, green: 0.078, blue: 0.088)
-    static let chamberWell = Color(red: 0.055, green: 0.058, blue: 0.066)
-    static let cardSurface = Color(red: 0.105, green: 0.110, blue: 0.124)
-    static let elevatedSurface = Color(red: 0.135, green: 0.142, blue: 0.160)
-    static let terminalBackground = NSColor(calibratedRed: 0.063, green: 0.067, blue: 0.076, alpha: 1.0)
-    static let terminalForeground = NSColor(calibratedRed: 0.902, green: 0.914, blue: 0.937, alpha: 1.0)
-    static let terminalCursor = NSColor(calibratedRed: 0.369, green: 0.918, blue: 0.831, alpha: 1.0)
+    // Semantic macOS Surfaces
+    static let windowBackground = Color(nsColor: .windowBackgroundColor)
+    static let cardSurface = Color(nsColor: .controlBackgroundColor)
+    static let wellSurface = Color(nsColor: .textBackgroundColor)
+    static let subtleFill = Color.primary.opacity(0.045)
+    static let separator = Color(nsColor: .separatorColor)
 
-    // Borders
-    static let hairline = Color.white.opacity(0.085)
-    static let hairlineStrong = Color.white.opacity(0.16)
+    // Adaptive Terminal Palette (Crisp Paper/Ink in Light Mode, Xcode Midnight Slate in Dark Mode)
+    static let terminalBackground = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.118, green: 0.122, blue: 0.137, alpha: 1.0)
+            : NSColor(srgbRed: 0.992, green: 0.992, blue: 0.996, alpha: 1.0)
+    }
 
-    // Semantic Instrument Accents
-    static let sealEmerald = Color(red: 0.204, green: 0.827, blue: 0.600)
-    static let swapCyan = Color(red: 0.369, green: 0.918, blue: 0.831)
-    static let jitAmber = Color(red: 0.961, green: 0.620, blue: 0.043)
-    static let killCrimson = Color(red: 0.937, green: 0.267, blue: 0.267)
-    static let mutedText = Color(white: 0.60)
-    static let subtleText = Color(white: 0.44)
+    static let terminalForeground = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.910, green: 0.914, blue: 0.929, alpha: 1.0)
+            : NSColor(srgbRed: 0.114, green: 0.114, blue: 0.122, alpha: 1.0)
+    }
+
+    static let terminalCursor = NSColor.controlAccentColor
+
+    // Calibrated Apple Semantic Status Colors
+    static let statusNominal = Color(nsColor: .systemGreen)
+    static let statusInfo = Color.accentColor
+    static let statusWarning = Color(nsColor: .systemOrange)
+    static let statusDanger = Color(nsColor: .systemRed)
 }
 
-struct MachinedCardModifier: ViewModifier {
-    var cornerRadius: CGFloat = 12
+struct NativeSectionCardModifier: ViewModifier {
+    var cornerRadius: CGFloat = 10
     var fill: Color = VaultTheme.cardSurface
 
     func body(content: Content) -> some View {
@@ -38,39 +47,23 @@ struct MachinedCardModifier: ViewModifier {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.13), Color.white.opacity(0.04)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1
-                    )
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.75)
             )
     }
 }
 
 extension View {
-    func machinedCard(cornerRadius: CGFloat = 12, fill: Color = VaultTheme.cardSurface) -> some View {
-        modifier(MachinedCardModifier(cornerRadius: cornerRadius, fill: fill))
+    func nativeCard(cornerRadius: CGFloat = 10, fill: Color = VaultTheme.cardSurface) -> some View {
+        modifier(NativeSectionCardModifier(cornerRadius: cornerRadius, fill: fill))
     }
 }
 
-struct StatusLED: View {
+struct StatusDot: View {
     let color: Color
-    var pulsing: Bool = false
-    @State private var glow = false
 
     var body: some View {
         Circle()
             .fill(color)
             .frame(width: 7, height: 7)
-            .shadow(color: color.opacity(glow ? 0.85 : 0.35), radius: glow ? 5 : 2)
-            .onAppear {
-                guard pulsing else { return }
-                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
-                    glow = true
-                }
-            }
     }
 }

@@ -348,8 +348,7 @@ impl CanaryVault {
     /// Produces a strictly byte-length-identical buffer for any shadowable secret file
     /// (`.env*`, `.npmrc`, `.pypirc`, `.netrc`) using this session's `session_salt`.
     pub fn render_shadowed_env(&self, raw_text: &str, source_file: &str) -> String {
-        let (shadowed, _) =
-            shadow_secret_file_internal(raw_text, source_file, &self.session_salt);
+        let (shadowed, _) = shadow_secret_file_internal(raw_text, source_file, &self.session_salt);
         debug_assert_eq!(
             shadowed.len(),
             raw_text.len(),
@@ -577,7 +576,9 @@ impl<'a> IngressStreamRedactor<'a> {
             }
         }
 
-        let redacted = self.vault.redact_ingress_bytes(&self.pending[..emit_raw_until]);
+        let redacted = self
+            .vault
+            .redact_ingress_bytes(&self.pending[..emit_raw_until]);
         self.pending.drain(..emit_raw_until);
         redacted
     }
@@ -688,7 +689,13 @@ fn discover_blocked_files_inner(
                 }
             }
         } else if ft.is_dir() && depth < 3 && !is_skipped_scan_dir(&name) {
-            discover_blocked_files_inner(&item.path(), &rel_path, depth + 1, custom_patterns, found)?;
+            discover_blocked_files_inner(
+                &item.path(),
+                &rel_path,
+                depth + 1,
+                custom_patterns,
+                found,
+            )?;
         }
     }
     Ok(())
@@ -729,7 +736,16 @@ pub fn load_agentvault_patterns(workspace_root: &Path) -> Vec<String> {
 fn is_skipped_scan_dir(dir_name: &str) -> bool {
     matches!(
         dir_name,
-        ".git" | "node_modules" | "target" | ".next" | ".turbo" | "dist" | "build" | "Build" | ".venv" | "venv"
+        ".git"
+            | "node_modules"
+            | "target"
+            | ".next"
+            | ".turbo"
+            | "dist"
+            | "build"
+            | "Build"
+            | ".venv"
+            | "venv"
     )
 }
 
@@ -886,25 +902,95 @@ pub fn is_shadowable_env_filename(file_name: &str) -> bool {
     false
 }
 
+fn key_has_explicit_secret_word(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    [
+        "SECRET",
+        "TOKEN",
+        "PASSWORD",
+        "PASSWD",
+        "PWD",
+        "KEY",
+        "PRIVATE",
+        "CREDENTIAL",
+        "DSN",
+    ]
+    .iter()
+    .any(|kw| upper.contains(kw))
+}
+
 fn is_non_secret_env_key(key: &str) -> bool {
-    matches!(
-        key.to_ascii_uppercase().as_str(),
+    let upper = key.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
         "NODE_ENV"
             | "APP_ENV"
             | "RAILS_ENV"
             | "RUST_LOG"
             | "LOG_LEVEL"
+            | "LOG_FORMAT"
             | "DEBUG"
             | "PORT"
             | "HOST"
             | "HOSTNAME"
             | "TZ"
+            | "TIMEZONE"
             | "LANG"
+            | "LOCALE"
             | "CI"
+            | "REGION"
+            | "AWS_REGION"
+            | "AWS_DEFAULT_REGION"
+            | "GCP_REGION"
             | "PUBLIC_URL"
+            | "PUBLIC_BASE_URL"
+            | "BASE_URL"
+            | "APP_URL"
             | "NEXT_PUBLIC_APP_URL"
             | "VITE_APP_TITLE"
-    )
+    ) {
+        return true;
+    }
+
+    if key_has_explicit_secret_word(&upper) {
+        return false;
+    }
+
+    const NON_SECRET_SUFFIXES: &[&str] = &[
+        "_DIR",
+        "_DIRS",
+        "_DIRECTORY",
+        "_PATH",
+        "_PORT",
+        "_HOST",
+        "_HOSTS",
+        "_MODE",
+        "_ENV",
+        "_LEVEL",
+        "_FORMAT",
+        "_MODEL",
+        "_MODELS",
+        "_TIMEZONE",
+        "_TZ",
+        "_LOCALE",
+        "_REGION",
+        "_DOMAIN",
+        "_DOMAINS",
+        "_ORIGIN",
+        "_ORIGINS",
+        "_ENABLED",
+        "_DISABLED",
+        "_TIMEOUT",
+        "_INTERVAL",
+        "_RETRIES",
+        "_LIMIT",
+        "_MAX",
+        "_MIN",
+        "_COUNT",
+        "_SIZE",
+        "_TTL",
+    ];
+    NON_SECRET_SUFFIXES.iter().any(|sfx| upper.ends_with(sfx))
 }
 
 fn is_obvious_non_secret_value(val: &str) -> bool {
@@ -914,17 +1000,121 @@ fn is_obvious_non_secret_value(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
-        "development" | "production" | "staging" | "localhost" | "127.0.0.1" | "true" | "false"
+        "development"
+            | "production"
+            | "staging"
+            | "localhost"
+            | "127.0.0.1"
+            | "0.0.0.0"
+            | "true"
+            | "false"
     ) {
         return true;
     }
     // Plain URLs without embedded `user:pass@` credentials (e.g. `https://example.com/api`)
-    if (lower.starts_with("http://") || lower.starts_with("https://"))
+    if (lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ws://")
+        || lower.starts_with("wss://"))
         && extract_url_password_span(val).is_none()
     {
         return true;
     }
+    // Relative filesystem paths (`./data/backups`, `../shared/assets`)
+    if (val.starts_with("./") || val.starts_with("../"))
+        && !val
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b == b'@' || b == b':')
+    {
+        return true;
+    }
+    // Standard IANA timezone identifiers (`Australia/Sydney`, `America/New_York`, `Etc/UTC`)
+    if is_iana_timezone_value(val) {
+        return true;
+    }
+    // Well-known public LLM model slugs (`claude-sonnet-4-5`, `gpt-4o-mini`, `anthropic/claude-...`)
+    if is_known_model_identifier(&lower) {
+        return true;
+    }
     false
+}
+
+fn is_iana_timezone_value(val: &str) -> bool {
+    const TZ_REGIONS: &[&str] = &[
+        "Africa/",
+        "America/",
+        "Antarctica/",
+        "Asia/",
+        "Atlantic/",
+        "Australia/",
+        "Europe/",
+        "Indian/",
+        "Pacific/",
+        "Etc/",
+    ];
+    TZ_REGIONS.iter().any(|pfx| val.starts_with(pfx))
+        && val
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+'))
+}
+
+fn is_known_model_identifier(lower: &str) -> bool {
+    const MODEL_PREFIXES: &[&str] = &[
+        "claude-3",
+        "claude-4",
+        "claude-sonnet-",
+        "claude-opus-",
+        "claude-haiku-",
+        "gpt-3.5-",
+        "gpt-4",
+        "gpt-5",
+        "o1-",
+        "o3-",
+        "o4-",
+        "gemini-1.",
+        "gemini-2.",
+        "gemini-3",
+        "anthropic/claude-",
+        "openai/gpt-",
+        "google/gemini-",
+    ];
+    MODEL_PREFIXES.iter().any(|pfx| lower.starts_with(pfx))
+        && !lower.bytes().any(|b| b.is_ascii_whitespace())
+}
+
+/// Resolves the inner byte range of `full_val` to shadow with a canary, returning `None` for
+/// non-secret config paths/domains/models/timezones while **always** shadowing recognized API
+/// tokens, JWTs, and URL passwords regardless of key name.
+fn resolve_env_value_secret_span(env_key: &str, full_val: &str) -> Option<Range<usize>> {
+    // 1. Value-first safety override: embedded URL passwords, known SDK prefixes, and JWTs
+    //    are ALWAYS shadowed even if placed under a `_DIR` / `_URL` / `_MODEL` variable name!
+    if let Some(pass_rel) = extract_url_password_span(full_val) {
+        return Some(pass_rel);
+    }
+    let (sdk_pfx, _, _) = classify_secret("", full_val);
+    if !sdk_pfx.is_empty() && full_val.len() >= sdk_pfx.len() + 6 {
+        return Some(0..full_val.len());
+    }
+    if full_val.starts_with("eyJ") && full_val.len() >= 36 && full_val.matches('.').count() == 2 {
+        return Some(0..full_val.len());
+    }
+
+    // 2. Short values (`< 8` bytes) or structural non-secret config keys/values stay readable
+    if full_val.len() < 8 || is_non_secret_env_key(env_key) {
+        return None;
+    }
+    if !key_has_explicit_secret_word(env_key) && is_obvious_non_secret_value(full_val) {
+        return None;
+    }
+    // Plain `http(s)://` URLs without credentials are safe even if the key is e.g. `TOKEN_ENDPOINT`
+    let lower_val = full_val.to_ascii_lowercase();
+    if (lower_val.starts_with("http://") || lower_val.starts_with("https://"))
+        && extract_url_password_span(full_val).is_none()
+    {
+        return None;
+    }
+
+    Some(0..full_val.len())
 }
 
 /// Detects `scheme://user:PASS@host...` or `scheme://:PASS@host...` and returns the byte range
@@ -956,23 +1146,43 @@ fn classify_secret(env_key: &str, secret: &str) -> (&'static str, Vec<HostRule>,
         ("sk-proj-", &["api.openai.com"]),
         ("sk-svcacct-", &["api.openai.com"]),
         ("sk-or-v1-", &["openrouter.ai"]),
-        ("github_pat_", &["api.github.com", "github.com", "uploads.github.com"]),
-        ("ghp_", &["api.github.com", "github.com", "uploads.github.com"]),
+        (
+            "github_pat_",
+            &["api.github.com", "github.com", "uploads.github.com"],
+        ),
+        (
+            "ghp_",
+            &["api.github.com", "github.com", "uploads.github.com"],
+        ),
         ("gho_", &["api.github.com", "github.com"]),
         ("ghu_", &["api.github.com", "github.com"]),
         ("ghs_", &["api.github.com", "github.com"]),
         ("ghr_", &["api.github.com", "github.com"]),
+        ("glpat-", &["gitlab.com"]),
         ("sk_live_", &["api.stripe.com"]),
         ("sk_test_", &["api.stripe.com"]),
         ("rk_live_", &["api.stripe.com"]),
         ("rk_test_", &["api.stripe.com"]),
         ("npm_", &["registry.npmjs.org", "npmjs.org"]),
         ("pypi-", &["pypi.org", "upload.pypi.org", "test.pypi.org"]),
+        (
+            "AIza",
+            &[
+                "generativelanguage.googleapis.com",
+                "aiplatform.googleapis.com",
+            ],
+        ),
+        ("hf_", &["huggingface.co"]),
+        ("gsk_", &["api.groq.com"]),
+        ("r8_", &["api.replicate.com"]),
     ];
 
     for (prefix, hosts) in KNOWN_PREFIXES {
         if secret.starts_with(prefix) {
-            let rules = hosts.iter().map(|h| HostRule::Exact((*h).to_string())).collect();
+            let rules = hosts
+                .iter()
+                .map(|h| HostRule::Exact((*h).to_string()))
+                .collect();
             return (prefix, rules, InjectScope::HeaderOnly);
         }
     }
@@ -992,7 +1202,9 @@ fn classify_secret(env_key: &str, secret: &str) -> (&'static str, Vec<HostRule>,
 
     if (secret.starts_with("AKIA") || secret.starts_with("ASIA"))
         && secret.len() == 20
-        && secret.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && secret
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
     {
         let pfx = if secret.starts_with("AKIA") {
             "AKIA"
@@ -1068,7 +1280,9 @@ pub fn generate_length_preserving_canary(
     let body = &real_secret[sdk_prefix.len()..];
     let is_strict_lower_hex = sdk_prefix.is_empty()
         && total_len >= 16
-        && body.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let is_strict_upper_alnum = !sdk_prefix.is_empty()
         && body
             .bytes()
@@ -1159,7 +1373,11 @@ fn split_line_ending(segment: &str) -> (&str, &str) {
 }
 
 /// Extracts the inner value byte range from `line[after_sep..]` (preserving quotes & inline `#`/`;` comments).
-fn extract_ini_value_span(line: &str, after_sep: usize, allow_semicolon_comment: bool) -> Option<Range<usize>> {
+fn extract_ini_value_span(
+    line: &str,
+    after_sep: usize,
+    allow_semicolon_comment: bool,
+) -> Option<Range<usize>> {
     let bytes = line.as_bytes();
     let mut i = after_sep;
     while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
@@ -1213,9 +1431,18 @@ fn shadow_npmrc_content_internal(
     for segment in content.split_inclusive('\n') {
         let (line_no_nl, ending) = split_line_ending(segment);
         let trimmed = line_no_nl.trim_start();
-        if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with(';') {
-            if let Some(eq_pos) = line_no_nl.find('=') {
-                let raw_lhs = line_no_nl[..eq_pos].trim();
+        let is_comment_line = trimmed.starts_with('#') || trimmed.starts_with(';');
+        let parse_slice = if is_comment_line {
+            trimmed.trim_start_matches(['#', ';', ' ', '\t'])
+        } else {
+            line_no_nl
+        };
+        let slice_offset = line_no_nl.len() - parse_slice.len();
+
+        if !parse_slice.is_empty() {
+            if let Some(eq_pos_rel) = parse_slice.find('=') {
+                let eq_pos = slice_offset + eq_pos_rel;
+                let raw_lhs = parse_slice[..eq_pos_rel].trim();
                 let lhs_lower = raw_lhs.to_ascii_lowercase();
                 let is_secret_prop = lhs_lower.ends_with("_authtoken")
                     || lhs_lower.ends_with("_auth")
@@ -1230,15 +1457,22 @@ fn shadow_npmrc_content_internal(
                             && !(real_val.starts_with("${") && real_val.ends_with('}'))
                         {
                             let registry_host = extract_npmrc_registry_host(raw_lhs);
-                            let key_label = if let Some(ref h) = registry_host {
+                            let base_label = if let Some(ref h) = registry_host {
                                 format!("NPMRC_TOKEN@{h}")
                             } else {
                                 "NPMRC_AUTH_TOKEN".to_string()
                             };
+                            let key_label = if is_comment_line {
+                                format!("#{base_label}")
+                            } else {
+                                base_label
+                            };
 
                             let (sdk_prefix, mut rules, inject_scope) =
                                 classify_secret(&key_label, real_val);
-                            if let Some(h) = registry_host {
+                            if is_comment_line {
+                                rules.clear();
+                            } else if let Some(h) = registry_host {
                                 let exact = HostRule::Exact(h);
                                 if !rules.contains(&exact) {
                                     rules.push(exact);
@@ -1255,9 +1489,16 @@ fn shadow_npmrc_content_internal(
                                 sdk_prefix,
                             );
 
+                            let tail_scrubbed = shadow_inline_secret_tokens_in_span(
+                                &line_no_nl[val_range.end..],
+                                source_file,
+                                session_salt,
+                                &mut entries,
+                            );
+
                             shadowed.push_str(&line_no_nl[..val_range.start]);
                             shadowed.push_str(&canary);
-                            shadowed.push_str(&line_no_nl[val_range.end..]);
+                            shadowed.push_str(&tail_scrubbed);
                             shadowed.push_str(ending);
 
                             entries.push(SecretEntry {
@@ -1275,7 +1516,16 @@ fn shadow_npmrc_content_internal(
             }
         }
 
-        shadowed.push_str(line_no_nl);
+        if is_comment_line {
+            shadowed.push_str(&shadow_inline_secret_tokens_in_span(
+                line_no_nl,
+                source_file,
+                session_salt,
+                &mut entries,
+            ));
+        } else {
+            shadowed.push_str(line_no_nl);
+        }
         shadowed.push_str(ending);
     }
 
@@ -1305,22 +1555,37 @@ fn shadow_pypirc_content_internal(
     for segment in content.split_inclusive('\n') {
         let (line_no_nl, ending) = split_line_ending(segment);
         let trimmed = line_no_nl.trim();
+        let is_comment_line = trimmed.starts_with('#') || trimmed.starts_with(';');
         if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() > 2 {
             section = trimmed[1..trimmed.len() - 1].trim().to_string();
-        } else if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with(';') {
-            if let Some(sep_pos) = line_no_nl.find(['=', ':']) {
-                let key_part = line_no_nl[..sep_pos].trim();
+        } else if !trimmed.is_empty() {
+            let parse_slice = if is_comment_line {
+                trimmed.trim_start_matches(['#', ';', ' ', '\t'])
+            } else {
+                line_no_nl
+            };
+            let slice_offset = line_no_nl.len() - parse_slice.len();
+            if let Some(sep_rel) = parse_slice.find(['=', ':']) {
+                let sep_pos = slice_offset + sep_rel;
+                let key_part = parse_slice[..sep_rel].trim();
                 if key_part.eq_ignore_ascii_case("password") {
                     if let Some(val_range) = extract_ini_value_span(line_no_nl, sep_pos + 1, true) {
                         let real_val = &line_no_nl[val_range.clone()];
                         if real_val.len() >= 8
                             && !(real_val.starts_with("${") && real_val.ends_with('}'))
                         {
-                            let key_label =
+                            let base_label =
                                 format!("PYPIRC_PASSWORD_{}", section.to_ascii_uppercase());
+                            let key_label = if is_comment_line {
+                                format!("#{base_label}")
+                            } else {
+                                base_label
+                            };
                             let (sdk_prefix, mut rules, inject_scope) =
                                 classify_secret(&key_label, real_val);
-                            if rules.is_empty() {
+                            if is_comment_line {
+                                rules.clear();
+                            } else if rules.is_empty() {
                                 rules = vec![
                                     HostRule::Exact("pypi.org".to_string()),
                                     HostRule::Exact("upload.pypi.org".to_string()),
@@ -1334,9 +1599,16 @@ fn shadow_pypirc_content_internal(
                                 sdk_prefix,
                             );
 
+                            let tail_scrubbed = shadow_inline_secret_tokens_in_span(
+                                &line_no_nl[val_range.end..],
+                                source_file,
+                                session_salt,
+                                &mut entries,
+                            );
+
                             shadowed.push_str(&line_no_nl[..val_range.start]);
                             shadowed.push_str(&canary);
-                            shadowed.push_str(&line_no_nl[val_range.end..]);
+                            shadowed.push_str(&tail_scrubbed);
                             shadowed.push_str(ending);
 
                             entries.push(SecretEntry {
@@ -1354,7 +1626,16 @@ fn shadow_pypirc_content_internal(
             }
         }
 
-        shadowed.push_str(line_no_nl);
+        if is_comment_line {
+            shadowed.push_str(&shadow_inline_secret_tokens_in_span(
+                line_no_nl,
+                source_file,
+                session_salt,
+                &mut entries,
+            ));
+        } else {
+            shadowed.push_str(line_no_nl);
+        }
         shadowed.push_str(ending);
     }
 
@@ -1493,36 +1774,53 @@ fn shadow_env_content_internal(
             (segment, "")
         };
 
-        if let Some((env_key, secret_range_in_line)) = parse_env_line_secret_span(line_no_nl) {
-            let full_val = &line_no_nl[secret_range_in_line.clone()];
-            if !is_non_secret_env_key(&env_key) {
-                // Check if this is a connection URL (`postgres://user:PASS@host/db`)
-                let target_range = if let Some(pass_rel) = extract_url_password_span(full_val) {
-                    (secret_range_in_line.start + pass_rel.start)
-                        ..(secret_range_in_line.start + pass_rel.end)
-                } else if !is_obvious_non_secret_value(full_val) {
-                    secret_range_in_line
-                } else {
-                    0..0
-                };
+        let parsed_line = parse_env_line_secret_span(line_no_nl)
+            .map(|(k, r)| (k, r, false))
+            .or_else(|| {
+                parse_commented_env_line_secret_span(line_no_nl).map(|(k, r)| (k, r, true))
+            });
 
+        if let Some((env_key, secret_range_in_line, is_commented)) = parsed_line {
+            let full_val = &line_no_nl[secret_range_in_line.clone()];
+            if let Some(rel_span) = resolve_env_value_secret_span(&env_key, full_val) {
+                let target_range = (secret_range_in_line.start + rel_span.start)
+                    ..(secret_range_in_line.start + rel_span.end);
                 if !target_range.is_empty() {
                     let real_slice = &line_no_nl[target_range.clone()];
-                    let (sdk_prefix, rules, inject_scope) = classify_secret(&env_key, real_slice);
+                    let (sdk_prefix, mut rules, inject_scope) =
+                        classify_secret(&env_key, real_slice);
+                    if is_commented {
+                        // Commented-out secrets are shadowed & kill-switch armed, but never auto-injected
+                        // into outbound traffic without explicit JIT session approval.
+                        rules.clear();
+                    }
+                    let key_label = if is_commented {
+                        format!("#{env_key}")
+                    } else {
+                        env_key
+                    };
                     let canary = generate_length_preserving_canary(
                         session_salt,
-                        &env_key,
+                        &key_label,
                         real_slice,
                         sdk_prefix,
                     );
 
+                    // Also scrub any standalone secret tokens in a trailing `# inline comment`
+                    let tail_scrubbed = shadow_inline_secret_tokens_in_span(
+                        &line_no_nl[target_range.end..],
+                        source_file,
+                        session_salt,
+                        &mut entries,
+                    );
+
                     shadowed.push_str(&line_no_nl[..target_range.start]);
                     shadowed.push_str(&canary);
-                    shadowed.push_str(&line_no_nl[target_range.end..]);
+                    shadowed.push_str(&tail_scrubbed);
                     shadowed.push_str(line_ending);
 
                     entries.push(SecretEntry {
-                        env_key,
+                        env_key: key_label,
                         source_file: source_file.to_string(),
                         canary,
                         real_value: Zeroizing::new(real_slice.to_string()),
@@ -1534,12 +1832,191 @@ fn shadow_env_content_internal(
             }
         }
 
-        shadowed.push_str(line_no_nl);
+        // Prose `#` / `;` comment lines (or non-secret lines with `#` inline comments):
+        // scrub any embedded high-confidence API tokens (`sk-or-v1-...`, `sk-proj-...`, `ghp_...`, etc.)
+        // or credential URLs (`postgres://user:pass@host`) while preserving exact byte length!
+        if line_no_nl.contains('#') || line_no_nl.contains(';') {
+            shadowed.push_str(&shadow_inline_secret_tokens_in_span(
+                line_no_nl,
+                source_file,
+                session_salt,
+                &mut entries,
+            ));
+        } else {
+            shadowed.push_str(line_no_nl);
+        }
         shadowed.push_str(line_ending);
     }
 
     debug_assert_eq!(shadowed.len(), content.len());
     (shadowed, entries)
+}
+
+/// Parses commented-out `.env` assignments such as `#OPENAI_API_KEY=sk-or-v1-...`,
+/// `# export STRIPE_SECRET_KEY="sk_live_..."`, or `; DATABASE_URL=postgres://u:pass@db/app`.
+fn parse_commented_env_line_secret_span(line: &str) -> Option<(String, Range<usize>)> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    if i >= bytes.len() || (bytes[i] != b'#' && bytes[i] != b';') {
+        return None;
+    }
+    while i < bytes.len()
+        && (bytes[i] == b'#' || bytes[i] == b';' || bytes[i] == b' ' || bytes[i] == b'\t')
+    {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+
+    let sub = &line[i..];
+    let has_export = sub.starts_with("export ") || sub.starts_with("export\t");
+    let (key, rel_range) = parse_env_line_secret_span(sub)?;
+    let abs_range = (i + rel_range.start)..(i + rel_range.end);
+    let val = &line[abs_range.clone()];
+
+    // Require either a canonical uppercase env var name (`OPENAI_API_KEY`), `export `,
+    // a secret-indicative key name (`api_key`, `auth_token`, `password`, `secret`),
+    // a recognized SDK token prefix, or a credential URL so ordinary prose comments stay untouched.
+    let is_screaming_snake = key
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
+        && key.bytes().any(|b| b.is_ascii_uppercase());
+    let lower_key = key.to_ascii_lowercase();
+    let has_secret_keyword = [
+        "key", "token", "secret", "pass", "pwd", "auth", "cred", "dsn", "url", "uri", "private",
+    ]
+    .iter()
+    .any(|kw| lower_key.contains(kw));
+    let (sdk_pfx, _, _) = classify_secret(&key, val);
+
+    if is_screaming_snake
+        || has_export
+        || has_secret_keyword
+        || !sdk_pfx.is_empty()
+        || extract_url_password_span(val).is_some()
+    {
+        Some((key, abs_range))
+    } else {
+        None
+    }
+}
+
+/// Scans a comment suffix or comment line for standalone high-confidence API tokens
+/// (`sk-or-v1-...`, `sk-proj-...`, `sk-ant-...`, `ghp_...`, `sk_live_...`, `AKIA...`, `AIza...`,
+/// JWTs `eyJ...`, and `scheme://user:PASS@host` URLs) and replaces each secret in place with
+/// an exact-byte-length canary.
+fn shadow_inline_secret_tokens_in_span(
+    span: &str,
+    source_file: &str,
+    session_salt: &[u8; 32],
+    entries: &mut Vec<SecretEntry>,
+) -> String {
+    let Some(comment_idx) = span.find(['#', ';']) else {
+        return span.to_string();
+    };
+    let mut out = String::with_capacity(span.len());
+    out.push_str(&span[..comment_idx]);
+
+    let comment = &span[comment_idx..];
+    let bytes = comment.as_bytes();
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if is_token_delimiter_byte(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !is_token_delimiter_byte(bytes[i]) {
+            i += 1;
+        }
+        let raw_tok = &comment[start..i];
+        // Strip leading `#` / `;` (and any `label:` prefix when not a `scheme://` URL) plus trailing punctuation
+        let lead_trimmed = if raw_tok.contains("://") {
+            raw_tok.trim_start_matches(['#', ';'])
+        } else if let Some((_, after_colon)) = raw_tok.rsplit_once(':') {
+            after_colon.trim_start_matches(['#', ';'])
+        } else {
+            raw_tok.trim_start_matches(['#', ';', ':'])
+        };
+        let tok_start = start + (raw_tok.len() - lead_trimmed.len());
+        let trimmed_tok = lead_trimmed.trim_end_matches([',', ';', ')', ']']);
+        let tok_end = tok_start + trimmed_tok.len();
+        if trimmed_tok.len() < 12 {
+            continue;
+        }
+
+        // 1. Check credential URL (`postgres://user:PASS@host`)
+        if let Some(pass_rel) = extract_url_password_span(trimmed_tok) {
+            let pass_abs = (tok_start + pass_rel.start)..(tok_start + pass_rel.end);
+            let real_pass = &comment[pass_abs.clone()];
+            let label = "#COMMENT_URL_PASSWORD".to_string();
+            let canary = generate_length_preserving_canary(session_salt, &label, real_pass, "");
+            out.push_str(&comment[cursor..pass_abs.start]);
+            out.push_str(&canary);
+            cursor = pass_abs.end;
+            entries.push(SecretEntry {
+                env_key: label,
+                source_file: source_file.to_string(),
+                canary,
+                real_value: Zeroizing::new(real_pass.to_string()),
+                inject_scope: InjectScope::HeaderOnly,
+                allowed_hosts: RwLock::new(Vec::new()),
+            });
+            continue;
+        }
+
+        // 2. Check recognized SDK token prefixes or JWT (`eyJ...`)
+        let (sdk_prefix, _, inject_scope) = classify_secret("", trimmed_tok);
+        let is_jwt = sdk_prefix.is_empty()
+            && trimmed_tok.starts_with("eyJ")
+            && trimmed_tok.len() >= 36
+            && trimmed_tok.matches('.').count() == 2;
+        let effective_prefix = if !sdk_prefix.is_empty() {
+            Some(sdk_prefix)
+        } else if is_jwt {
+            Some("eyJ")
+        } else {
+            None
+        };
+
+        if let Some(pfx) = effective_prefix {
+            // Skip tokens that were already shadowed (`sk-or-v1-CNRY...`) or short placeholders (`sk-...`)
+            if trimmed_tok.len() >= pfx.len() + 8 && !trimmed_tok[pfx.len()..].starts_with("CNRY") {
+                let label = "#COMMENT_SECRET_TOKEN".to_string();
+                let canary =
+                    generate_length_preserving_canary(session_salt, &label, trimmed_tok, pfx);
+                out.push_str(&comment[cursor..tok_start]);
+                out.push_str(&canary);
+                cursor = tok_end;
+                entries.push(SecretEntry {
+                    env_key: label,
+                    source_file: source_file.to_string(),
+                    canary,
+                    real_value: Zeroizing::new(trimmed_tok.to_string()),
+                    inject_scope,
+                    allowed_hosts: RwLock::new(Vec::new()),
+                });
+            }
+        }
+    }
+
+    out.push_str(&comment[cursor..]);
+    debug_assert_eq!(out.len(), span.len());
+    out
+}
+
+fn is_token_delimiter_byte(b: u8) -> bool {
+    b.is_ascii_whitespace()
+        || matches!(
+            b,
+            b'=' | b'"' | b'\'' | b'`' | b'(' | b'[' | b'{' | b'}' | b'<'
+        )
 }
 
 /// Locates `(KEY, value_byte_range)` within a single `.env` line (excluding `\r\n`),
@@ -1610,7 +2087,9 @@ fn parse_env_line_secret_span(line: &str) -> Option<(String, Range<usize>)> {
     let val_start = i;
     let mut val_end = bytes.len();
     for pos in val_start..bytes.len() {
-        if bytes[pos] == b'#' && pos > val_start && (bytes[pos - 1] == b' ' || bytes[pos - 1] == b'\t')
+        if bytes[pos] == b'#'
+            && pos > val_start
+            && (bytes[pos - 1] == b' ' || bytes[pos - 1] == b'\t')
         {
             val_end = pos;
             break;
@@ -1742,7 +2221,10 @@ mod tests {
         }
 
         // 2. Anthropic canary pasted inside JSON prompt body to `api.anthropic.com` -> BLOCKED!
-        let prompt_body = format!(r#"{{"messages":[{{"content":".env has {}"}}]}}"#, ant.canary);
+        let prompt_body = format!(
+            r#"{{"messages":[{{"content":".env has {}"}}]}}"#,
+            ant.canary
+        );
         match vault.scan_and_swap_egress(prompt_body.as_bytes(), "api.anthropic.com", false) {
             EgressDecision::BlockedExfiltration {
                 env_key, reason, ..
@@ -1840,7 +2322,10 @@ mod tests {
                 output,
                 swapped_keys,
             } => {
-                assert_eq!(output.as_slice(), b"Authorization: Bearer REAL_PREFIX_1234_EXTENDED");
+                assert_eq!(
+                    output.as_slice(),
+                    b"Authorization: Bearer REAL_PREFIX_1234_EXTENDED"
+                );
                 assert_eq!(swapped_keys, vec!["LONG_TOKEN".to_string()]);
             }
             other => panic!("expected LeftmostLongest full swap, got {other:?}"),
@@ -1876,7 +2361,10 @@ mod tests {
         assert!(!npm_shadow.contains("REAL_GH_PKG_TOKEN"));
         assert!(npm_shadow.contains("npm_CNRY"));
         assert!(npm_shadow.contains("ghp_CNRY"));
-        assert!(npm_shadow.contains("${NPM_TOKEN}"), "env interpolation placeholder must remain untouched");
+        assert!(
+            npm_shadow.contains("${NPM_TOKEN}"),
+            "env interpolation placeholder must remain untouched"
+        );
         assert_eq!(npm_entries.len(), 2);
         assert!(npm_entries[0].is_host_allowed("registry.npmjs.org"));
         assert!(npm_entries[1].is_host_allowed("npm.pkg.github.com"));
@@ -1885,7 +2373,8 @@ mod tests {
             "[distutils]\nindex-servers = pypi\n\n",
             "[pypi]\n  username = __token__\n  password = pypi-REAL_PYPI_SECRET_TOKEN_ABCDEF012345\n",
         );
-        let (pypi_shadow, pypi_entries) = shadow_secret_file_internal(pypirc, ".pypirc", &TEST_SALT);
+        let (pypi_shadow, pypi_entries) =
+            shadow_secret_file_internal(pypirc, ".pypirc", &TEST_SALT);
         assert_eq!(pypi_shadow.len(), pypirc.len());
         assert!(!pypi_shadow.contains("REAL_PYPI_SECRET_TOKEN"));
         assert!(pypi_shadow.contains("pypi-CNRY"));
@@ -1893,12 +2382,86 @@ mod tests {
         assert!(pypi_entries[0].is_host_allowed("upload.pypi.org"));
 
         let netrc = "machine api.heroku.com\n  login dev@example.com\n  password heroku_real_secret_token_9988\n";
-        let (netrc_shadow, netrc_entries) = shadow_secret_file_internal(netrc, ".netrc", &TEST_SALT);
+        let (netrc_shadow, netrc_entries) =
+            shadow_secret_file_internal(netrc, ".netrc", &TEST_SALT);
         assert_eq!(netrc_shadow.len(), netrc.len());
         assert!(!netrc_shadow.contains("heroku_real_secret_token_9988"));
         assert!(netrc_shadow.contains("CNRY"));
         assert_eq!(netrc_entries.len(), 1);
         assert!(netrc_entries[0].is_host_allowed("api.heroku.com"));
         assert!(!netrc_entries[0].is_host_allowed("evil.example"));
+    }
+
+    #[test]
+    fn shadows_commented_out_env_lines_and_inline_comment_tokens_preserving_exact_length() {
+        let env_text = concat!(
+            "# Server & Storage\n",
+            "PORT=3000\n",
+            "OPENAI_API_KEY=sk-proj-ACTIVE_OPENAI_REAL_SECRET_1122334455\n",
+            "#OPENAI_API_KEY=sk-or-v1-a8c299887766554433221100ffeeddccbbaa\n",
+            "# export STRIPE_SECRET_KEY=\"sk_live_COMMENTED_STRIPE_SECRET_998877\"\n",
+            "# old db: postgres://admin:CommentedDbP@ss99@db.internal:5432/app\n",
+            "MODEL=claude # fallback key:sk-ant-api03-INLINE_COMMENT_SECRET_ABCDEF123456\n",
+        );
+
+        let (shadowed, vault) = CanaryVault::from_env_str_for_test(env_text, TEST_SALT);
+        assert_eq!(shadowed.len(), env_text.len());
+
+        // Ordinary prose comments and non-secrets remain completely untouched
+        assert!(shadowed.contains("# Server & Storage\n"));
+        assert!(shadowed.contains("PORT=3000\n"));
+
+        // Zero commented or inline secrets survive in shadowed output
+        assert!(!shadowed.contains("ACTIVE_OPENAI_REAL_SECRET"));
+        assert!(!shadowed.contains("a8c299887766554433221100ffeeddccbbaa"));
+        assert!(!shadowed.contains("COMMENTED_STRIPE_SECRET"));
+        assert!(!shadowed.contains("CommentedDbP@ss99"));
+        assert!(!shadowed.contains("INLINE_COMMENT_SECRET"));
+
+        // Commented-out OpenRouter line retains `#OPENAI_API_KEY=sk-or-v1-CNRY...` structure
+        assert!(shadowed.contains("#OPENAI_API_KEY=sk-or-v1-CNRY"));
+        assert!(shadowed.contains("# export STRIPE_SECRET_KEY=\"sk_live_CNRY"));
+        assert!(shadowed.contains("# old db: postgres://admin:CNRY"));
+        assert!(shadowed.contains("key:sk-ant-api03-CNRY"));
+
+        // Commented-out keys must NEVER auto-authorize outbound header injection without JIT approval
+        let commented_or = vault
+            .entries()
+            .iter()
+            .find(|e| e.env_key == "#OPENAI_API_KEY")
+            .expect("commented OPENAI_API_KEY entry");
+        assert!(!commented_or.is_host_allowed("openrouter.ai"));
+        assert!(!commented_or.is_host_allowed("api.openai.com"));
+    }
+
+    #[test]
+    fn preserves_non_secret_paths_domains_models_and_timezones_while_still_catching_misplaced_keys()
+    {
+        let env_text = concat!(
+            "BACKUP_DIR=./data/backups\n",
+            "ALLOWED_EMAIL_DOMAINS=example.com,corp.example.org\n",
+            "SWEEP_MODEL=claude-sonnet-4-5-20250929\n",
+            "#SWEEP_TIMEZONE=Australia/Sydney\n",
+            "#OPENAI_BASE_URL=https://openrouter.ai/api/v1\n",
+            "GOOGLE_CLIENT_SECRET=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\n",
+            "M365_TENANT_ID=11112222-3333-4444-5555-666677778888\n",
+            "MISPLACED_DIR=sk-proj-RealSecretAccidentallyInDirVar1234\n",
+        );
+
+        let (shadowed, _vault) = CanaryVault::from_env_str_for_test(env_text, TEST_SALT);
+        assert_eq!(shadowed.len(), env_text.len());
+
+        // Non-secret runtime config remains intact so apps boot normally inside `/work`
+        assert!(shadowed.contains("BACKUP_DIR=./data/backups\n"));
+        assert!(shadowed.contains("ALLOWED_EMAIL_DOMAINS=example.com,corp.example.org\n"));
+        assert!(shadowed.contains("SWEEP_MODEL=claude-sonnet-4-5-20250929\n"));
+        assert!(shadowed.contains("#SWEEP_TIMEZONE=Australia/Sydney\n"));
+        assert!(shadowed.contains("#OPENAI_BASE_URL=https://openrouter.ai/api/v1\n"));
+
+        // Real secrets, tenant/client IDs, AND misplaced SDK tokens in `_DIR` vars are shadowed!
+        assert!(!shadowed.contains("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"));
+        assert!(!shadowed.contains("11112222-3333-4444-5555-666677778888"));
+        assert!(!shadowed.contains("RealSecretAccidentallyInDirVar1234"));
+        assert!(shadowed.contains("MISPLACED_DIR=sk-proj-CNRY"));
     }
 }

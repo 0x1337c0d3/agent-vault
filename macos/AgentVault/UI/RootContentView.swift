@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct RootContentView: View {
-    let store: VaultSessionStore
+    @Bindable var store: VaultSessionStore
 
     var body: some View {
         Group {
@@ -10,9 +10,14 @@ struct RootContentView: View {
                 DropChamberView(store: store)
             case let .activeWorkspace(isLoopback):
                 WorkspaceWindowView(store: store, isLoopback: isLoopback)
-                    .frame(minWidth: 920, minHeight: 600)
+                    .frame(minWidth: 880, minHeight: 560)
             }
         }
-        .preferredColorScheme(.dark)
+        .sheet(isPresented: $store.showSetupOnboardingSheet) {
+            SetupOnboardingSheet(store: store)
+        }
+        .sheet(isPresented: $store.showLicensesSheet) {
+            OpenSourceLicensesSheet(store: store)
+        }
     }
 }

@@ -1,15 +1,40 @@
+import AppKit
 import SwiftUI
+
+final class AgentVaultAppDelegate: NSObject, NSApplicationDelegate {
+    var onTerminationCleanup: (() -> Void)?
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Keep Agent Vault resident in the macOS Status Menu when the main window is closed.
+        false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onTerminationCleanup?()
+    }
+}
 
 @main
 struct AgentVaultApp: App {
+    @NSApplicationDelegateAdaptor(AgentVaultAppDelegate.self) private var appDelegate
     @State private var store = VaultSessionStore()
 
     var body: some Scene {
-        WindowGroup("Agent Vault") {
+        Window("Agent Vault", id: "main") {
             RootContentView(store: store)
+                .onAppear {
+                    let capturedStore = store
+                    appDelegate.onTerminationCleanup = {
+                        MainActor.assumeIsolated {
+                            if capturedStore.phase != .dropChamber {
+                                capturedStore.emergencyKillAndZeroize()
+                            }
+                        }
+                    }
+                }
         }
-        .windowToolbarStyle(.unifiedCompact)
-        .defaultSize(width: 760, height: 560)
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 880, height: 600)
         .commands {
             CommandMenu("Vault") {
                 Button("Open Repository…") {
@@ -29,6 +54,15 @@ struct AgentVaultApp: App {
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(store.selectedWorkspaceURL == nil)
+
+                Button("Setup & Host Permissions…") {
+                    store.showSetupOnboardingSheet = true
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+
+                Button("Open-Source & Linux Attribution…") {
+                    store.showLicensesSheet = true
+                }
 
                 Divider()
 
@@ -59,7 +93,7 @@ struct AgentVaultApp: App {
 
                 Divider()
 
-                Button("Kill Sandbox & Zeroize RAM") {
+                Button("Stop Sandbox & Zeroize RAM") {
                     store.emergencyKillAndZeroize()
                 }
                 .keyboardShortcut("k", modifiers: [.command, .shift])

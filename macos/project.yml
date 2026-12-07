@@ -27,6 +27,9 @@ targets:
         excludes:
           - "**/*.entitlements"
           - "Info.plist"
+          - "PrivacyInfo.xcprivacy"
+      - path: AgentVault/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: ../crates/vault-core/src
         name: vault-core
         buildPhase: none
@@ -34,6 +37,7 @@ targets:
       - package: SwiftTerm
       - sdk: Virtualization.framework
       - sdk: Security.framework
+      - sdk: ServiceManagement.framework
       - sdk: SystemConfiguration.framework
     preBuildScripts:
       - name: Build Rust vault-core staticlib
@@ -55,6 +59,9 @@ targets:
             mkdir -p "${GUEST_DST}"
             cp -f "${GUEST_SRC}/vmlinuz" "${GUEST_DST}/vmlinuz"
             cp -f "${GUEST_SRC}/initramfs.cpio.gz" "${GUEST_DST}/initramfs.cpio.gz"
+            if [ -f "${GUEST_SRC}/guest-manifest.json" ]; then
+              cp -f "${GUEST_SRC}/guest-manifest.json" "${GUEST_DST}/guest-manifest.json"
+            fi
           fi
           EGRESS_YAML="${SRCROOT}/../config/egress-allowlist.yaml"
           if [ -f "${EGRESS_YAML}" ]; then
@@ -65,10 +72,22 @@ targets:
           if [ -f "${CLI_SRC}" ]; then
             cp -f "${CLI_SRC}" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault"
             SIGN_ID="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+            CLI_ENT="${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements"
+            if [ "${AGENT_VAULT_MAS_BUILD:-0}" = "1" ]; then
+              RAW_MAS_ENT="${SRCROOT}/AgentVaultCLI/AgentVaultCLI.appstore.entitlements"
+              RESOLVED_MAS_ENT="${TEMP_DIR}/AgentVaultCLI.appstore.resolved.entitlements"
+              mkdir -p "${TEMP_DIR}"
+              TEAM_PREFIX=""
+              if [ -n "${DEVELOPMENT_TEAM:-}" ]; then
+                TEAM_PREFIX="${DEVELOPMENT_TEAM}."
+              fi
+              sed "s/\$(TeamIdentifierPrefix)/${TEAM_PREFIX}/g" "${RAW_MAS_ENT}" > "${RESOLVED_MAS_ENT}"
+              CLI_ENT="${RESOLVED_MAS_ENT}"
+            fi
             if [ "${SIGN_ID}" = "-" ]; then
-              codesign --force --sign - --entitlements "${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault"
+              codesign --force --sign - --entitlements "${CLI_ENT}" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault"
             else
-              codesign --force --options runtime --timestamp --sign "${SIGN_ID}" --entitlements "${SRCROOT}/AgentVaultCLI/AgentVaultCLI.entitlements" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault"
+              codesign --force --options runtime --timestamp --sign "${SIGN_ID}" --entitlements "${CLI_ENT}" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/agent-vault"
             fi
           fi
     settings:
@@ -76,6 +95,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.agentvault.macos
         PRODUCT_NAME: AgentVault
         INFOPLIST_FILE: AgentVault/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: AgentVault/AgentVault.entitlements
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual

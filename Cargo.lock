@@ -861,6 +861,7 @@ dependencies = [
  "libc",
  "rand",
  "rcgen",
+ "ring",
  "rustls",
  "rustls-pki-types",
  "serde",

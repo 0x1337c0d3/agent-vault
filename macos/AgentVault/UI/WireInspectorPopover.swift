@@ -13,88 +13,86 @@ struct WireInspectorPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Live Wire & Shield Telemetry")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                    Text("Sanitized audit log · Zero raw secret bytes ever logged")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(VaultTheme.mutedText)
+                    Text("Activity & Security Log")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("Sanitized wire telemetry · Raw secret values are never logged")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Boot Log") {
+                Button("Boot Log…") {
                     store.showWireInspector = false
                     store.showDiagnosticsSheet = true
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(VaultTheme.swapCyan)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .machinedCard(cornerRadius: 6, fill: VaultTheme.elevatedSurface)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
 
             #if DEBUG
             HStack(spacing: 8) {
-                Text("TEST HARNESS:")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(VaultTheme.subtleText)
+                Text("Simulate:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
-                Button("Simulate JIT Prompt") {
+                Button("JIT Prompt") {
                     store.simulateJitApprovalBanner()
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(VaultTheme.jitAmber)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(VaultTheme.jitAmber.opacity(0.14), in: Capsule())
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
 
-                Button("Simulate Kill-Switch") {
+                Button("Exfiltration Alert") {
                     store.simulateExfiltrationKillSwitch()
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(VaultTheme.killCrimson)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(VaultTheme.killCrimson.opacity(0.14), in: Capsule())
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
             }
             #endif
 
-            Divider().overlay(VaultTheme.hairline)
+            Divider()
 
             if store.wireLog.isEmpty {
-                Text("No wire events recorded yet.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(VaultTheme.mutedText)
-                    .frame(maxWidth: .infinity, minHeight: 160)
+                VStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield")
+                        .font(.title2)
+                        .foregroundStyle(.tertiary)
+                    Text("No activity recorded yet")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 160)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(store.wireLog) { item in
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(store.wireLog.enumerated()), id: \.element.id) { index, item in
                             HStack(alignment: .top, spacing: 8) {
                                 Text(Self.timeFormatter.string(from: item.timestamp))
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(VaultTheme.subtleText)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.top, 2)
 
                                 Text(item.category)
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .font(.caption2.monospaced().weight(.semibold))
                                     .foregroundStyle(badgeColor(for: item.severity))
-                                    .frame(width: 50, alignment: .leading)
+                                    .frame(width: 54, alignment: .leading)
+                                    .padding(.top, 2)
 
-                                VStack(alignment: .leading, spacing: 1) {
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(item.summary)
-                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(.white)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.primary)
                                     Text(item.detail)
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(VaultTheme.mutedText)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .machinedCard(cornerRadius: 7, fill: VaultTheme.chamberWell)
+                            .padding(.vertical, 7)
+                            .padding(.horizontal, 4)
+
+                            if index < store.wireLog.count - 1 {
+                                Divider()
+                            }
                         }
                     }
                 }
@@ -102,16 +100,15 @@ struct WireInspectorPopover: View {
             }
         }
         .padding(14)
-        .frame(width: 470)
-        .background(VaultTheme.cardSurface)
+        .frame(width: 460)
     }
 
     private func badgeColor(for severity: WireLogSeverity) -> Color {
         switch severity {
-        case .nominal: return VaultTheme.sealEmerald
-        case .swap: return VaultTheme.swapCyan
-        case .warning: return VaultTheme.jitAmber
-        case .blocked: return VaultTheme.killCrimson
+        case .nominal: return VaultTheme.statusNominal
+        case .swap: return VaultTheme.statusInfo
+        case .warning: return VaultTheme.statusWarning
+        case .blocked: return VaultTheme.statusDanger
         }
     }
 }

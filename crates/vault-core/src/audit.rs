@@ -121,6 +121,7 @@ impl AuditLogger {
 /// Resolves the canonical `audit.jsonl` path for the current OS & user environment:
 /// - `AGENT_VAULT_AUDIT_LOG`: explicit file path (or `off`/`0`/`false`/`none` to disable)
 /// - `AGENT_VAULT_AUDIT_DIR`: explicit directory (`<dir>/audit.jsonl`)
+/// - `AGENT_VAULT_SHARED_DIR`: shared Mac App Store App Group / container directory (`<dir>/Logs/audit.jsonl`)
 /// - **macOS:** `~/Library/Logs/AgentVault/audit.jsonl`
 /// - **Linux:** `$XDG_STATE_HOME/agent-vault/audit.jsonl` (`~/.local/state/agent-vault/audit.jsonl`)
 /// - **Windows:** `%LOCALAPPDATA%\AgentVault\Logs\audit.jsonl`
@@ -139,6 +140,13 @@ pub fn resolve_audit_log_path() -> Option<PathBuf> {
         let trimmed = explicit_dir.trim();
         if !trimmed.is_empty() {
             return Some(PathBuf::from(trimmed).join("audit.jsonl"));
+        }
+    }
+
+    if let Ok(shared_dir) = std::env::var("AGENT_VAULT_SHARED_DIR") {
+        let trimmed = shared_dir.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join("Logs").join("audit.jsonl"));
         }
     }
 
@@ -177,8 +185,8 @@ pub fn resolve_audit_log_path() -> Option<PathBuf> {
 
     #[cfg(windows)]
     {
-        let local_app_data = std::env::var_os("LOCALAPPDATA")
-            .or_else(|| std::env::var_os("APPDATA"))?;
+        let local_app_data =
+            std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA"))?;
         Some(
             PathBuf::from(local_app_data)
                 .join("AgentVault")
@@ -250,9 +258,8 @@ fn now_utc_timestamp() -> (u64, String) {
     let second = rem_secs % 60;
 
     let (year, month, day) = civil_from_days(days);
-    let iso = format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"
-    );
+    let iso =
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z");
     (total_ms, iso)
 }
 
@@ -277,12 +284,17 @@ mod tests {
 
     #[test]
     fn writes_sanitized_jsonl_rotates_on_cap_and_never_logs_raw_secrets() {
-        let tmp = std::env::temp_dir().join(format!("agent_vault_audit_test_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("agent_vault_audit_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
         let real_secret = "sk-ant-api03-SUPER_SECRET_NEVER_ON_DISK_99887766";
-        fs::write(tmp.join(".env"), format!("ANTHROPIC_API_KEY={real_secret}\n")).unwrap();
+        fs::write(
+            tmp.join(".env"),
+            format!("ANTHROPIC_API_KEY={real_secret}\n"),
+        )
+        .unwrap();
 
         let vault = CanaryVault::from_workspace(&tmp).unwrap();
         let manifest = vault.build_manifest(&tmp);
@@ -322,7 +334,11 @@ mod tests {
         );
 
         let lines: Vec<&str> = contents.lines().collect();
-        assert_eq!(lines.len(), 3, "expected 3 high-signal JSONL lines (VsockConnected skipped)");
+        assert_eq!(
+            lines.len(),
+            3,
+            "expected 3 high-signal JSONL lines (VsockConnected skipped)"
+        );
 
         let parsed: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(parsed["event"]["type"], "secret_swapped");

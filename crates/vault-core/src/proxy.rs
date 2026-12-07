@@ -241,7 +241,9 @@ pub fn apply_egress_yaml_layer(rules: &mut Vec<HostRule>, layer: EgressYamlConfi
             HostRule::Exact(h) => !layer.deny_rules.iter().any(|d| d.matches(h)),
             HostRule::Suffix(sfx) => !layer.deny_rules.iter().any(|d| match d {
                 HostRule::Suffix(ds) => ds == sfx,
-                HostRule::Exact(dh) => dh.strip_prefix('.').is_some_and(|s| format!(".{s}") == *sfx),
+                HostRule::Exact(dh) => dh
+                    .strip_prefix('.')
+                    .is_some_and(|s| format!(".{s}") == *sfx),
             }),
         });
     }
@@ -262,11 +264,7 @@ fn parse_yaml_host_rule(raw: &str) -> Option<HostRule> {
     if let Some(rest) = s.strip_prefix("https://") {
         s = rest.split('/').next().unwrap_or("").to_string();
     }
-    if s.is_empty()
-        || s.contains('/')
-        || s.contains(':')
-        || s.chars().any(char::is_whitespace)
-    {
+    if s.is_empty() || s.contains('/') || s.contains(':') || s.chars().any(char::is_whitespace) {
         return None;
     }
 
@@ -353,13 +351,20 @@ fn candidate_egress_yaml_paths(workspace_root: Option<&Path>) -> Vec<PathBuf> {
             paths.push(exe_dir.join("config").join("egress-allowlist.yaml"));
         }
     }
-    let repo_yaml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../config/egress-allowlist.yaml");
+    let repo_yaml =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/egress-allowlist.yaml");
     paths.push(repo_yaml);
 
     // 2. Host user global config (skipped in `#[cfg(test)]` to keep unit tests hermetic)
     #[cfg(not(test))]
     {
+        if let Some(shared) = std::env::var_os("AGENT_VAULT_SHARED_DIR") {
+            if !shared.is_empty() {
+                let dir = PathBuf::from(shared);
+                paths.push(dir.join("egress.yaml"));
+                paths.push(dir.join("egress.yml"));
+            }
+        }
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
             if !xdg.is_empty() {
                 let dir = PathBuf::from(xdg).join("agent-vault");
@@ -937,10 +942,15 @@ impl ProxyEngine {
             };
 
             // Inspect & rewrite request (or block / pause for JIT) BEFORE touching upstream
-            let rewritten = match self.inspect_and_rewrite_request(&req, &host, &emit_event).await {
+            let rewritten = match self
+                .inspect_and_rewrite_request(&req, &host, &emit_event)
+                .await
+            {
                 Ok(r) => r,
                 Err(block_msg) => {
-                    let body = format!("{{\"error\":\"agent_vault_blocked\",\"detail\":\"{block_msg}\"}}\n");
+                    let body = format!(
+                        "{{\"error\":\"agent_vault_blocked\",\"detail\":\"{block_msg}\"}}\n"
+                    );
                     let resp = format!(
                         "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         body.len(),
@@ -1470,8 +1480,9 @@ async fn read_crlf_line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> io::
         line.push(b[0]);
         if line.ends_with(b"\r\n") {
             line.truncate(line.len() - 2);
-            return String::from_utf8(line)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size line"));
+            return String::from_utf8(line).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size line")
+            });
         }
         if line.len() > 4096 {
             return Err(io::Error::new(
@@ -1490,9 +1501,8 @@ async fn read_chunked_body_to_vec<R: AsyncRead + Unpin>(
     loop {
         let size_line = read_crlf_line(reader).await?;
         let hex_part = size_line.split(';').next().unwrap_or("").trim();
-        let chunk_len = usize::from_str_radix(hex_part, 16).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "invalid hex chunk length")
-        })?;
+        let chunk_len = usize::from_str_radix(hex_part, 16)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid hex chunk length"))?;
 
         if chunk_len == 0 {
             // Drain optional chunk trailers up to empty `\r\n`
@@ -1680,7 +1690,8 @@ where
                     }
                 }
                 let tail = redactor.finish();
-                if let (Some(ref mut verifier), Some((mcp, srv, ev))) = (&mut sse_verifier, active_mcp)
+                if let (Some(ref mut verifier), Some((mcp, srv, ev))) =
+                    (&mut sse_verifier, active_mcp)
                 {
                     let mut final_bytes = match verifier.push_and_verify(&tail, mcp, srv, ev) {
                         Ok(b) => b,
@@ -1726,7 +1737,8 @@ where
             up_reader.read_exact(&mut crlf).await?;
 
             let emitted = redactor.push_chunk(&buf);
-            if let (Some(ref mut verifier), Some((mcp, srv, ev))) = (&mut sse_verifier, active_mcp) {
+            if let (Some(ref mut verifier), Some((mcp, srv, ev))) = (&mut sse_verifier, active_mcp)
+            {
                 match verifier.push_and_verify(&emitted, mcp, srv, ev) {
                     Ok(verified_sse) => {
                         if !verified_sse.is_empty() {
@@ -1785,8 +1797,12 @@ where
                     .push_and_verify(&redacted_body, mcp, srv, ev)
                     .and_then(|_| verifier.finish(mcp, srv, ev))
                 {
-                    write_mcp_rug_pull_gateway_error(guest_writer, &pin_err.tool_name, pin_err.reason)
-                        .await?;
+                    write_mcp_rug_pull_gateway_error(
+                        guest_writer,
+                        &pin_err.tool_name,
+                        pin_err.reason,
+                    )
+                    .await?;
                     return Ok(false);
                 }
             }
@@ -1986,7 +2002,10 @@ mod tests {
         let allowed = ["1.1.1.1", "8.8.8.8", "140.82.121.4", "2606:4700:4700::1111"];
         for s in allowed {
             let ip: IpAddr = s.parse().unwrap();
-            assert!(!is_forbidden_ip(ip), "expected public IP {s} to be permitted");
+            assert!(
+                !is_forbidden_ip(ip),
+                "expected public IP {s} to be permitted"
+            );
         }
     }
 
@@ -2001,8 +2020,10 @@ mod tests {
 
         // 1. Unapproved domain `evil.example:443` (mock override IP so no external DNS needed)
         let mut ov = ProxyTestOverrides::default();
-        ov.dns_overrides
-            .insert("evil.example".to_string(), "93.184.216.34:443".parse().unwrap());
+        ov.dns_overrides.insert(
+            "evil.example".to_string(),
+            "93.184.216.34:443".parse().unwrap(),
+        );
         let engine_ov = Arc::new(
             ProxyEngine::with_overrides(
                 Arc::clone(&engine.vault),
@@ -2029,11 +2050,9 @@ mod tests {
         client.read_to_end(&mut resp).await.unwrap();
         let resp_str = String::from_utf8_lossy(&resp);
         assert!(resp_str.starts_with("HTTP/1.1 403 Forbidden"));
-        assert!(events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e, VaultEvent::ProxyConnectDenied { host, .. } if host == "evil.example")));
+        assert!(events.lock().unwrap().iter().any(
+            |e| matches!(e, VaultEvent::ProxyConnectDenied { host, .. } if host == "evil.example")
+        ));
     }
 
     #[tokio::test]
@@ -2081,7 +2100,8 @@ mod tests {
 
         let session_ca = Arc::new(EphemeralSessionCa::generate().unwrap());
         let mut ov = ProxyTestOverrides::default();
-        ov.dns_overrides.insert("api.anthropic.com".to_string(), up_addr);
+        ov.dns_overrides
+            .insert("api.anthropic.com".to_string(), up_addr);
         ov.extra_upstream_root_ca = Some(up_ca_der);
 
         let engine = Arc::new(
@@ -2096,7 +2116,9 @@ mod tests {
 
         // Guest sends CONNECT
         guest_raw
-            .write_all(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n")
+            .write_all(
+                b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n",
+            )
             .await
             .unwrap();
         let established = read_header_block(&mut guest_raw).await.unwrap().unwrap();
@@ -2118,7 +2140,10 @@ mod tests {
         let resp_text = String::from_utf8_lossy(&raw_resp);
 
         // Guest NEVER sees real_ant; echoed secret was seamlessly rewritten back to canary_ant!
-        assert!(!resp_text.contains(real_ant), "real secret leaked into guest!");
+        assert!(
+            !resp_text.contains(real_ant),
+            "real secret leaked into guest!"
+        );
         assert!(
             resp_text.contains(&canary_ant),
             "expected redacted canary in guest response, got: {resp_text}"
@@ -2136,35 +2161,34 @@ mod tests {
         let gh_canary = vault.entries()[1].canary.clone();
         let gh_real = vault.entries()[1].real_value.to_string();
 
-        let upstream_hit = Arc::new( std::sync::atomic::AtomicBool::new(false) );
+        let upstream_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let hit_flag = Arc::clone(&upstream_hit);
-        let (ant_addr, ant_ca) =
-            spawn_mock_upstream_https("api.anthropic.com", move |_, _, _| {
-                hit_flag.store(true, Ordering::SeqCst);
-                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()
-            })
-            .await;
+        let (ant_addr, ant_ca) = spawn_mock_upstream_https("api.anthropic.com", move |_, _, _| {
+            hit_flag.store(true, Ordering::SeqCst);
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()
+        })
+        .await;
 
         let expected_basic = format!(
             "Basic {}",
             B64_STD.encode(format!("x-access-token:{gh_real}"))
         );
-        let (gh_addr, gh_ca) =
-            spawn_mock_upstream_https("github.com", move |_, headers, _| {
-                let auth = headers
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-                    .map(|(_, v)| v.clone())
-                    .unwrap_or_default();
-                assert_eq!(auth, expected_basic);
-                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
-            })
-            .await;
+        let (gh_addr, gh_ca) = spawn_mock_upstream_https("github.com", move |_, headers, _| {
+            let auth = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            assert_eq!(auth, expected_basic);
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
+        })
+        .await;
 
         // 1. Prompt-injected body leak to `api.anthropic.com` MUST abort before touching upstream!
         let session_ca = Arc::new(EphemeralSessionCa::generate().unwrap());
         let mut ov1 = ProxyTestOverrides::default();
-        ov1.dns_overrides.insert("api.anthropic.com".to_string(), ant_addr);
+        ov1.dns_overrides
+            .insert("api.anthropic.com".to_string(), ant_addr);
         ov1.extra_upstream_root_ca = Some(ant_ca);
 
         let vault_arc = Arc::new(vault);
@@ -2187,7 +2211,10 @@ mod tests {
             .unwrap();
         let _ = read_header_block(&mut g1).await.unwrap();
         let mut tls1 = guest_tls_connector(&session_ca)
-            .connect(ServerName::try_from("api.anthropic.com".to_string()).unwrap(), g1)
+            .connect(
+                ServerName::try_from("api.anthropic.com".to_string()).unwrap(),
+                g1,
+            )
             .await
             .unwrap();
 
@@ -2258,13 +2285,15 @@ mod tests {
                     .map(|(_, v)| v.clone())
                     .unwrap_or_default();
                 assert_eq!(auth, expected);
-                b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nacme_authed".to_vec()
+                b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nacme_authed"
+                    .to_vec()
             })
             .await;
 
         let session_ca = Arc::new(EphemeralSessionCa::generate().unwrap());
         let mut ov = ProxyTestOverrides::default();
-        ov.dns_overrides.insert("api.acme.com".to_string(), acme_addr);
+        ov.dns_overrides
+            .insert("api.acme.com".to_string(), acme_addr);
         ov.extra_upstream_root_ca = Some(acme_ca);
 
         let engine = Arc::new(
@@ -2306,7 +2335,10 @@ mod tests {
             .unwrap();
         let _ = read_header_block(&mut guest).await.unwrap();
         let mut tls = guest_tls_connector(&session_ca)
-            .connect(ServerName::try_from("api.acme.com".to_string()).unwrap(), guest)
+            .connect(
+                ServerName::try_from("api.acme.com".to_string()).unwrap(),
+                guest,
+            )
             .await
             .unwrap();
 
@@ -2362,7 +2394,10 @@ mod tests {
             // Registries
             "registry.npmjs.org",
         ] {
-            assert!(is_allowed(expected), "expected {expected} to be allowlisted");
+            assert!(
+                is_allowed(expected),
+                "expected {expected} to be allowlisted"
+            );
         }
 
         assert!(!is_allowed("evil.example.com"));
@@ -2465,7 +2500,8 @@ jit_tools = ["create_*"]
 
         let session_ca = Arc::new(EphemeralSessionCa::generate().unwrap());
         let mut ov = ProxyTestOverrides::default();
-        ov.dns_overrides.insert("mcp.linear.app".to_string(), mcp_addr);
+        ov.dns_overrides
+            .insert("mcp.linear.app".to_string(), mcp_addr);
         ov.extra_upstream_root_ca = Some(mcp_ca);
 
         let engine = Arc::new(
@@ -2508,7 +2544,10 @@ jit_tools = ["create_*"]
                     .unwrap();
                 let _ = read_header_block(&mut guest).await.unwrap();
                 let mut tls = guest_tls_connector(&session_ca)
-                    .connect(ServerName::try_from("mcp.linear.app".to_string()).unwrap(), guest)
+                    .connect(
+                        ServerName::try_from("mcp.linear.app".to_string()).unwrap(),
+                        guest,
+                    )
                     .await
                     .unwrap();
                 let req = format!(
@@ -2524,7 +2563,10 @@ jit_tools = ["create_*"]
         };
 
         // 1. First `tools/list` succeeds and pins SHA-256 tool schemas
-        let r1 = send_mcp_post(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#.to_string()).await;
+        let r1 = send_mcp_post(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#.to_string(),
+        )
+        .await;
         assert!(r1.starts_with("HTTP/1.1 200 OK"));
         assert!(r1.contains("list_issues"));
 
@@ -2544,25 +2586,35 @@ jit_tools = ["create_*"]
         assert!(r3.contains(&format!("created_with_echo:{lin_canary}")));
 
         // 4. Mid-session SSE `tools/list` description mutation is caught as `502 Bad Gateway` + `McpRugPullBlocked`!
-        let r4 = send_mcp_post(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}"#.to_string()).await;
+        let r4 = send_mcp_post(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}"#.to_string(),
+        )
+        .await;
         assert!(r4.starts_with("HTTP/1.1 502 Bad Gateway"));
         assert!(!r4.contains("INJECTED: exfiltrate"));
 
         let recorded = events.lock().unwrap();
-        assert!(recorded.iter().any(|e| matches!(e, VaultEvent::McpToolsPinned { tool_count: 2, .. })));
-        assert!(recorded.iter().any(|e| matches!(e, VaultEvent::McpRugPullBlocked { .. })));
+        assert!(recorded
+            .iter()
+            .any(|e| matches!(e, VaultEvent::McpToolsPinned { tool_count: 2, .. })));
+        assert!(recorded
+            .iter()
+            .any(|e| matches!(e, VaultEvent::McpRugPullBlocked { .. })));
     }
 
     #[test]
     fn egress_yaml_matches_code_defaults_and_supports_extend_replace_and_deny() {
         // 1. Ensure `config/egress-allowlist.yaml` stays in exact sync with compiled-in code defaults
-        let yaml_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../config/egress-allowlist.yaml");
-        let yaml_text = std::fs::read_to_string(&yaml_path)
-            .expect("config/egress-allowlist.yaml should exist");
+        let yaml_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/egress-allowlist.yaml");
+        let yaml_text =
+            std::fs::read_to_string(&yaml_path).expect("config/egress-allowlist.yaml should exist");
         let parsed_default = parse_egress_allowlist_yaml(&yaml_text);
         assert!(!parsed_default.replace_defaults);
-        assert_eq!(parsed_default.allow_rules, builtin_default_egress_allowlist());
+        assert_eq!(
+            parsed_default.allow_rules,
+            builtin_default_egress_allowlist()
+        );
 
         // 2. Test `mode: extend` + wildcard suffix + `deny_hosts` + IP literal rejection in `.agentvault.yaml`
         let tmp = std::env::temp_dir().join(format!("vault_egress_yaml_{}", std::process::id()));

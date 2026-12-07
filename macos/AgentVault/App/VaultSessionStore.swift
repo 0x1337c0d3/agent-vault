@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import Virtualization
 
 @MainActor
 @Observable
@@ -38,11 +39,22 @@ final class VaultSessionStore {
     var showDiagnosticsSheet: Bool = false
     var showIdeConnectorsSheet: Bool = false
     var showPolicyStudioSheet: Bool = false
+    var showSetupOnboardingSheet: Bool = false
+    var showLicensesSheet: Bool = false
     var launchTarget: AgentLaunchTarget = .shell
 
     private(set) var policyDocument: WorkspacePolicyDocument?
     private(set) var ideConnectors: IdeConnectorBundle?
     private(set) var pinnedMcpTools: [String: [McpPinnedToolItem]] = [:]
+
+    // Mac App Store Readiness, Persistent Disk, Host Permissions & Attribution State
+    private(set) var hypervisorSupported: Bool = VZVirtualMachine.isSupported
+    private(set) var toolsDiskStatus: ToolsDiskStatus?
+    private(set) var guestAttribution: GuestAttributionManifest?
+    private(set) var cliSymlinkInstalled: Bool = false
+    private(set) var sshKeyReady: Bool = false
+    private(set) var sshFolderAuthorized: Bool = false
+    private(set) var claudeFolderAuthorized: Bool = false
 
     // External CLI / Claude Desktop MCP Telemetry (Menu-Bar Guard)
     private(set) var externalSwapCount: Int = 0
@@ -60,16 +72,33 @@ final class VaultSessionStore {
     private var bufferedEarlyPtyOutput = Data()
 
     private static let recentBookmarksKey = "com.agentvault.recentBookmarks.v1"
+    private static let onboardingCompletedKey = "com.agentvault.onboardingCompleted.v1"
+    private static let sshDirBookmarkKey = "com.agentvault.hostBookmark.sshDir.v1"
+    private static let claudeDirBookmarkKey = "com.agentvault.hostBookmark.claudeDir.v1"
+    private static let localBinBookmarkKey = "com.agentvault.hostBookmark.localBinDir.v1"
     private static let maxWireLogEntries = 250
 
     init() {
+        SparseDiskManager.configureSharedEnvironment()
         loadRecentVaults()
         refreshGuestAssets()
+        refreshHostSetupStatus()
         startExternalAuditTailer()
+
+        if !UserDefaults.standard.bool(forKey: Self.onboardingCompletedKey) {
+            showSetupOnboardingSheet = true
+        }
     }
 
     func refreshGuestAssets() {
         guestAssets = SparseDiskManager.locateGuestImageAssets()
+        guestAttribution = SparseDiskManager.loadGuestAttributionManifest()
+        toolsDiskStatus = SparseDiskManager.inspectToolsDiskStatus()
+    }
+
+    func markOnboardingCompleted() {
+        UserDefaults.standard.set(true, forKey: Self.onboardingCompletedKey)
+        showSetupOnboardingSheet = false
     }
 
     // MARK: - Workspace Selection & Security-Scoped Bookmarks
@@ -166,7 +195,337 @@ final class VaultSessionStore {
 
     func installIdeConnector(target: String) -> String? {
         guard let url = selectedWorkspaceURL else { return nil }
-        return VaultCoreBridge.installIdeConnector(target: target, at: url)
+        switch target {
+        case "claude_code":
+            return VaultCoreBridge.installIdeConnector(target: "claude_code", at: url)
+
+        case "claude_desktop":
+            // Always install `<repo>/.mcp.json` + `<repo>/.claude/settings.local.json` first so
+            // Claude Code Desktop (`</>` tab on "This computer") enforces PreToolUse `.env` & Bash guarding!
+            let repoGuardPath = VaultCoreBridge.installIdeConnector(target: "claude_code", at: url)
+
+            if let authDir = resolveHostDirectoryBookmark(key: Self.claudeDirBookmarkKey, expectedChildName: "Claude") {
+                defer { authDir.base.stopAccessingSecurityScopedResource() }
+                try? FileManager.default.createDirectory(at: authDir.target, withIntermediateDirectories: true)
+                let dest = authDir.target.appendingPathComponent("claude_desktop_config.json", isDirectory: false)
+                if let written = VaultCoreBridge.installIdeConnector(target: target, at: url, destinationFile: dest) {
+                    refreshHostSetupStatus()
+                    return "\(written) + .claude/settings.local.json"
+                }
+            }
+            if let written = VaultCoreBridge.installIdeConnector(target: target, at: url) {
+                refreshHostSetupStatus()
+                return "\(written) + .claude/settings.local.json"
+            }
+            // Prompt once via NSOpenPanel to grant Mac App Store sandbox access to ~/Library/Application Support/Claude
+            guard let granted = promptHostDirectoryAuthorization(
+                key: Self.claudeDirBookmarkKey,
+                preferredDir: VaultCoreBridge.realUserHomeDirectory()
+                    .appendingPathComponent("Library/Application Support/Claude", isDirectory: true),
+                expectedChildName: "Claude",
+                title: "Authorize Claude Desktop Configuration Folder",
+                prompt: "Authorize Claude Folder",
+                message: "Allow Agent Vault to non-destructively register its MCP server in claude_desktop_config.json.",
+                showsHiddenFiles: false
+            ) else {
+                return repoGuardPath
+            }
+            defer { granted.base.stopAccessingSecurityScopedResource() }
+            try? FileManager.default.createDirectory(at: granted.target, withIntermediateDirectories: true)
+            let dest = granted.target.appendingPathComponent("claude_desktop_config.json", isDirectory: false)
+            if let written = VaultCoreBridge.installIdeConnector(target: target, at: url, destinationFile: dest) {
+                refreshHostSetupStatus()
+                return "\(written) + .claude/settings.local.json"
+            }
+            return repoGuardPath
+
+        case "ssh_config":
+            if let authDir = resolveHostDirectoryBookmark(key: Self.sshDirBookmarkKey, expectedChildName: ".ssh") {
+                defer { authDir.base.stopAccessingSecurityScopedResource() }
+                try? FileManager.default.createDirectory(at: authDir.target, withIntermediateDirectories: true)
+                let dest = authDir.target.appendingPathComponent("config", isDirectory: false)
+                if let written = VaultCoreBridge.installIdeConnector(target: target, at: url, destinationFile: dest) {
+                    refreshHostSetupStatus()
+                    return written
+                }
+            }
+            if let written = VaultCoreBridge.installIdeConnector(target: target, at: url) {
+                refreshHostSetupStatus()
+                return written
+            }
+            guard let granted = promptHostDirectoryAuthorization(
+                key: Self.sshDirBookmarkKey,
+                preferredDir: VaultCoreBridge.realUserHomeDirectory().appendingPathComponent(".ssh", isDirectory: true),
+                expectedChildName: ".ssh",
+                title: "Authorize ~/.ssh Folder for Zero-NIC Remote-SSH",
+                prompt: "Authorize ~/.ssh",
+                message: "Allow Agent Vault to add Host entries (ProxyCommand agent-vault ssh-stdio) into ~/.ssh/config.",
+                showsHiddenFiles: true
+            ) else {
+                return nil
+            }
+            defer { granted.base.stopAccessingSecurityScopedResource() }
+            try? FileManager.default.createDirectory(at: granted.target, withIntermediateDirectories: true)
+            let dest = granted.target.appendingPathComponent("config", isDirectory: false)
+            let written = VaultCoreBridge.installIdeConnector(target: target, at: url, destinationFile: dest)
+            refreshHostSetupStatus()
+            return written
+
+        default:
+            return VaultCoreBridge.installIdeConnector(target: target, at: url)
+        }
+    }
+
+    // MARK: - First-Run Onboarding & Host Permission Actions (MAS App Sandbox Friendly)
+
+    func refreshHostSetupStatus() {
+        hypervisorSupported = VZVirtualMachine.isSupported
+        toolsDiskStatus = SparseDiskManager.inspectToolsDiskStatus()
+
+        let fm = FileManager.default
+        let realHome = VaultCoreBridge.realUserHomeDirectory()
+        let localBinLink = realHome.appendingPathComponent(".local/bin/agent-vault", isDirectory: false)
+        let usrLocalLink = URL(fileURLWithPath: "/usr/local/bin/agent-vault", isDirectory: false)
+        cliSymlinkInstalled = fm.fileExists(atPath: localBinLink.path) || fm.fileExists(atPath: usrLocalLink.path)
+
+        if let sharedDir = try? SparseDiskManager.appSupportDirectory() {
+            let pubKey = sharedDir.appendingPathComponent("ssh/id_ed25519.pub", isDirectory: false)
+            sshKeyReady = fm.fileExists(atPath: pubKey.path)
+        } else {
+            let fallbackPub = realHome.appendingPathComponent(".config/agent-vault/ssh/id_ed25519.pub", isDirectory: false)
+            sshKeyReady = fm.fileExists(atPath: fallbackPub.path)
+        }
+
+        if let sshAuth = resolveHostDirectoryBookmark(key: Self.sshDirBookmarkKey, expectedChildName: ".ssh") {
+            sshAuth.base.stopAccessingSecurityScopedResource()
+            sshFolderAuthorized = true
+        } else {
+            sshFolderAuthorized = fm.isWritableFile(atPath: realHome.appendingPathComponent(".ssh", isDirectory: true).path)
+        }
+
+        if let claudeAuth = resolveHostDirectoryBookmark(key: Self.claudeDirBookmarkKey, expectedChildName: "Claude") {
+            claudeAuth.base.stopAccessingSecurityScopedResource()
+            claudeFolderAuthorized = true
+        } else {
+            let claudeDir = realHome.appendingPathComponent("Library/Application Support/Claude", isDirectory: true)
+            claudeFolderAuthorized = fm.isWritableFile(atPath: claudeDir.path)
+        }
+    }
+
+    func initializePersistentToolsDiskNow() -> Result<URL, Error> {
+        do {
+            let url = try SparseDiskManager.ensurePersistentToolsDisk()
+            refreshGuestAssets()
+            refreshHostSetupStatus()
+            return .success(url)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func installCliSymlinkInLocalBin() -> String? {
+        let fm = FileManager.default
+        let cliSource = VaultCoreBridge.companionCliPath()
+        guard cliSource.hasPrefix("/"), fm.isExecutableFile(atPath: cliSource) else {
+            return nil
+        }
+
+        let realHome = VaultCoreBridge.realUserHomeDirectory()
+        let defaultBinDir = realHome.appendingPathComponent(".local/bin", isDirectory: true)
+
+        let writeSymlink: (URL) -> String? = { binDir in
+            do {
+                try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+                let linkURL = binDir.appendingPathComponent("agent-vault", isDirectory: false)
+                if fm.fileExists(atPath: linkURL.path) || (try? fm.destinationOfSymbolicLink(atPath: linkURL.path)) != nil {
+                    try fm.removeItem(at: linkURL)
+                }
+                try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: cliSource)
+                return linkURL.path
+            } catch {
+                return nil
+            }
+        }
+
+        if let auth = resolveHostDirectoryBookmark(key: Self.localBinBookmarkKey, expectedChildName: ".local/bin") {
+            defer { auth.base.stopAccessingSecurityScopedResource() }
+            if let path = writeSymlink(auth.target) {
+                refreshHostSetupStatus()
+                return path
+            }
+        }
+
+        if let path = writeSymlink(defaultBinDir) {
+            refreshHostSetupStatus()
+            return path
+        }
+
+        guard let granted = promptHostDirectoryAuthorization(
+            key: Self.localBinBookmarkKey,
+            preferredDir: defaultBinDir,
+            expectedChildName: ".local/bin",
+            title: "Authorize ~/.local/bin for CLI Symlink",
+            prompt: "Authorize Folder",
+            message: "Select ~/.local/bin (or your home folder) so Agent Vault can link 'agent-vault' -> bundled CLI.",
+            showsHiddenFiles: true
+        ) else {
+            return nil
+        }
+        defer { granted.base.stopAccessingSecurityScopedResource() }
+        let path = writeSymlink(granted.target)
+        refreshHostSetupStatus()
+        return path
+    }
+
+    func prepareSshKeyAndAuthorizeConfig() -> String? {
+        guard VaultCoreBridge.ensureHostSshPubkey() != nil else {
+            return nil
+        }
+        refreshHostSetupStatus()
+
+        if selectedWorkspaceURL != nil, let written = installIdeConnector(target: "ssh_config") {
+            return "Ready · Updated \(written)"
+        }
+
+        if let existing = resolveHostDirectoryBookmark(key: Self.sshDirBookmarkKey, expectedChildName: ".ssh") {
+            let targetPath = existing.target.path
+            existing.base.stopAccessingSecurityScopedResource()
+            refreshHostSetupStatus()
+            return "Ed25519 key ready & \(targetPath) authorized"
+        }
+
+        guard let granted = promptHostDirectoryAuthorization(
+            key: Self.sshDirBookmarkKey,
+            preferredDir: VaultCoreBridge.realUserHomeDirectory().appendingPathComponent(".ssh", isDirectory: true),
+            expectedChildName: ".ssh",
+            title: "Authorize ~/.ssh Folder for Zero-NIC Remote-SSH",
+            prompt: "Authorize ~/.ssh",
+            message: "Grant one-time access to ~/.ssh so Agent Vault can configure Cursor, VS Code, Windsurf, and Zed Remote-SSH.",
+            showsHiddenFiles: true
+        ) else {
+            return nil
+        }
+        let path = granted.target.path
+        try? FileManager.default.createDirectory(at: granted.target, withIntermediateDirectories: true)
+        granted.base.stopAccessingSecurityScopedResource()
+        refreshHostSetupStatus()
+        return "Ed25519 key ready & \(path) authorized"
+    }
+
+    func authorizeClaudeDesktopConfigFolder() -> String? {
+        if selectedWorkspaceURL != nil, let written = installIdeConnector(target: "claude_desktop") {
+            return "Connected · Updated \(written)"
+        }
+
+        if let existing = resolveHostDirectoryBookmark(key: Self.claudeDirBookmarkKey, expectedChildName: "Claude") {
+            let targetPath = existing.target.path
+            existing.base.stopAccessingSecurityScopedResource()
+            refreshHostSetupStatus()
+            return "Authorized \(targetPath)"
+        }
+
+        guard let granted = promptHostDirectoryAuthorization(
+            key: Self.claudeDirBookmarkKey,
+            preferredDir: VaultCoreBridge.realUserHomeDirectory()
+                .appendingPathComponent("Library/Application Support/Claude", isDirectory: true),
+            expectedChildName: "Claude",
+            title: "Authorize Claude Desktop Configuration Folder",
+            prompt: "Authorize Claude Folder",
+            message: "Select ~/Library/Application Support/Claude (or Application Support) to enable 1-click Claude Desktop MCP setup.",
+            showsHiddenFiles: false
+        ) else {
+            return nil
+        }
+        try? FileManager.default.createDirectory(at: granted.target, withIntermediateDirectories: true)
+        let path = granted.target.path
+        granted.base.stopAccessingSecurityScopedResource()
+        refreshHostSetupStatus()
+        return "Authorized \(path)"
+    }
+
+    private func promptHostDirectoryAuthorization(
+        key: String,
+        preferredDir: URL,
+        expectedChildName: String,
+        title: String,
+        prompt: String,
+        message: String,
+        showsHiddenFiles: Bool
+    ) -> (base: URL, target: URL)? {
+        let fm = FileManager.default
+        var initialDir = preferredDir
+        while !fm.fileExists(atPath: initialDir.path) && initialDir.path != "/" {
+            initialDir = initialDir.deletingLastPathComponent()
+        }
+
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.prompt = prompt
+        panel.message = message
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = showsHiddenFiles
+        panel.directoryURL = initialDir
+
+        guard panel.runModal() == .OK, let chosen = panel.url else {
+            return nil
+        }
+
+        if let data = try? chosen.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+
+        _ = chosen.startAccessingSecurityScopedResource()
+        let targetDir = Self.resolveTargetSubdirectory(chosen: chosen, expectedChildName: expectedChildName)
+        return (base: chosen, target: targetDir)
+    }
+
+    private func resolveHostDirectoryBookmark(
+        key: String,
+        expectedChildName: String
+    ) -> (base: URL, target: URL)? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        var isStale = false
+        guard let resolved = try? URL(
+            resolvingBookmarkData: data,
+            options: [.withSecurityScope],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return nil
+        }
+        if isStale,
+           let refreshed = try? resolved.bookmarkData(
+               options: [.withSecurityScope],
+               includingResourceValuesForKeys: nil,
+               relativeTo: nil
+           )
+        {
+            UserDefaults.standard.set(refreshed, forKey: key)
+        }
+        guard resolved.startAccessingSecurityScopedResource() else { return nil }
+        let targetDir = Self.resolveTargetSubdirectory(chosen: resolved, expectedChildName: expectedChildName)
+        return (base: resolved, target: targetDir)
+    }
+
+    private static func resolveTargetSubdirectory(chosen: URL, expectedChildName: String) -> URL {
+        let stdPath = chosen.standardizedFileURL.path
+        if stdPath.hasSuffix("/" + expectedChildName) {
+            return chosen
+        }
+        // Handle e.g. user selecting `/Users/alice` when expectedChildName is `.local/bin` or `.ssh`,
+        // or selecting `~/Library/Application Support` when expectedChildName is `Claude`.
+        if expectedChildName == ".local/bin" && chosen.lastPathComponent == ".local" {
+            return chosen.appendingPathComponent("bin", isDirectory: true)
+        }
+        return chosen.appendingPathComponent(expectedChildName, isDirectory: true)
     }
 
     // MARK: - Launching & Stopping the Sandbox
@@ -646,12 +1005,14 @@ final class VaultSessionStore {
             return
         }
         recentVaults = decoded
+        SparseDiskManager.mirrorAuthorizedWorkspaces(decoded)
     }
 
     private func saveRecentVaults() {
         if let encoded = try? JSONEncoder().encode(recentVaults) {
             UserDefaults.standard.set(encoded, forKey: Self.recentBookmarksKey)
         }
+        SparseDiskManager.mirrorAuthorizedWorkspaces(recentVaults)
     }
 
     private func releaseSecurityScopeIfNeeded() {

@@ -113,9 +113,9 @@ impl McpConfig {
     pub fn find_http_server_by_host(&self, host: &str) -> Option<&McpServerConfig> {
         let h = host.trim().to_ascii_lowercase();
         self.servers.values().find(|srv| match &srv.transport {
-            McpTransport::Http { url, .. } => parse_https_url(url)
-                .map(|u| u.host == h)
-                .unwrap_or(false),
+            McpTransport::Http { url, .. } => {
+                parse_https_url(url).map(|u| u.host == h).unwrap_or(false)
+            }
             McpTransport::Stdio { .. } => false,
         })
     }
@@ -251,7 +251,9 @@ pub fn parse_mcp_toml_sections(text: &str, base_dir: &Path) -> BTreeMap<String, 
                 let entry = draft.skills.entry(skill.clone()).or_default();
                 match k.trim() {
                     "path" => entry.0 = parse_toml_string(v.trim()),
-                    "sha256" => entry.1 = parse_toml_string(v.trim()).map(|s| s.to_ascii_lowercase()),
+                    "sha256" => {
+                        entry.1 = parse_toml_string(v.trim()).map(|s| s.to_ascii_lowercase())
+                    }
                     _ => {}
                 }
             }
@@ -778,10 +780,7 @@ impl McpEngine {
             }
             if cfg.trusted_annotations {
                 if let Some(defs) = self.pins.pinned_tools_for(server) {
-                    if defs
-                        .iter()
-                        .any(|d| d.name == tool_name && d.read_only_hint)
-                    {
+                    if defs.iter().any(|d| d.name == tool_name && d.read_only_hint) {
                         return McpPolicyDecision::Allow;
                     }
                 }
@@ -1025,7 +1024,9 @@ impl McpEngine {
             _ => return Ok(HttpMcpRequestState::NotMcp),
         };
 
-        let is_mcp = items.iter().any(|it| is_mcp_jsonrpc_message(it, has_mcp_header));
+        let is_mcp = items
+            .iter()
+            .any(|it| is_mcp_jsonrpc_message(it, has_mcp_header));
         if !is_mcp {
             return Ok(HttpMcpRequestState::NotMcp);
         }
@@ -1067,8 +1068,9 @@ impl McpEngine {
             } else if m == "resources/read" {
                 let params = item.get("params").unwrap_or(&Value::Null);
                 let raw = serde_json::to_vec(params).unwrap_or_default();
-                if let EgressDecision::BlockedExfiltration { env_key, encoding, .. } =
-                    self.vault.scan_and_swap_egress(&raw, host, false)
+                if let EgressDecision::BlockedExfiltration {
+                    env_key, encoding, ..
+                } = self.vault.scan_and_swap_egress(&raw, host, false)
                 {
                     emit_event(VaultEvent::ExfiltrationBlocked {
                         env_key: env_key.clone(),
@@ -1243,8 +1245,11 @@ impl McpEngine {
     where
         FEvent: Fn(VaultEvent) + Send + Sync,
     {
-        if let EgressDecision::BlockedExfiltration { env_key, encoding, .. } =
-            self.vault.scan_and_swap_egress(uri.as_bytes(), server, false)
+        if let EgressDecision::BlockedExfiltration {
+            env_key, encoding, ..
+        } = self
+            .vault
+            .scan_and_swap_egress(uri.as_bytes(), server, false)
         {
             emit_event(VaultEvent::ExfiltrationBlocked {
                 env_key: env_key.clone(),
@@ -1309,12 +1314,7 @@ impl McpEngine {
         }
 
         self.authorize_tool_call(
-            direction,
-            server,
-            &scan_host,
-            tool_name,
-            &arguments,
-            emit_event,
+            direction, server, &scan_host, tool_name, &arguments, emit_event,
         )
         .await?;
 
@@ -1379,7 +1379,10 @@ impl McpEngine {
             McpTransport::Http {
                 ref url,
                 ref auth_env,
-            } => self.send_http_mcp_request(url, auth_env.as_deref(), method, params).await,
+            } => {
+                self.send_http_mcp_request(url, auth_env.as_deref(), method, params)
+                    .await
+            }
         }
     }
 
@@ -1390,8 +1393,9 @@ impl McpEngine {
         method: &str,
         params: Value,
     ) -> Result<Value, McpBlockError> {
-        let parsed = parse_https_url(url)
-            .ok_or_else(|| McpBlockError::UpstreamError(format!("invalid https MCP url '{url}'")))?;
+        let parsed = parse_https_url(url).ok_or_else(|| {
+            McpBlockError::UpstreamError(format!("invalid https MCP url '{url}'"))
+        })?;
 
         let addrs: Vec<SocketAddr> = if let Some(ref ov) = self.http_test_overrides {
             if let Some(&addr) = ov.get(&parsed.host) {
@@ -1450,7 +1454,8 @@ impl McpEngine {
                 req_buf.extend_from_slice(b"\r\n");
             }
         }
-        req_buf.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body_bytes.len()).as_bytes());
+        req_buf
+            .extend_from_slice(format!("Content-Length: {}\r\n\r\n", body_bytes.len()).as_bytes());
         req_buf.extend_from_slice(&body_bytes);
 
         tls.write_all(&req_buf)
@@ -1565,7 +1570,9 @@ impl McpEngine {
                 if components.len() == 2 {
                     let entries = resources
                         .iter()
-                        .map(|r| VirtualMcpDirEntry::file(&sanitize_resource_filename(&r.uri, &r.name)))
+                        .map(|r| {
+                            VirtualMcpDirEntry::file(&sanitize_resource_filename(&r.uri, &r.name))
+                        })
                         .collect();
                     return Ok(VirtualMcpNode::Dir(entries));
                 }
@@ -1602,7 +1609,9 @@ impl McpEngine {
                     if !srv_cfg.skills.contains_key(skill_name) {
                         return Err(LINUX_ENOENT);
                     }
-                    return Ok(VirtualMcpNode::Dir(vec![VirtualMcpDirEntry::file("SKILL.md")]));
+                    return Ok(VirtualMcpNode::Dir(vec![VirtualMcpDirEntry::file(
+                        "SKILL.md",
+                    )]));
                 }
                 if components.len() == 4 && components[3] == "SKILL.md" {
                     let skill_name = &components[2];
@@ -1704,7 +1713,8 @@ pub enum VirtualMcpNode {
 
 fn render_mcp_tool_shim(server: &str, def: &McpToolDef) -> String {
     let desc_one_line = def.description.replace(['\r', '\n'], " ");
-    let schema_compact = serde_json::to_string(&def.input_schema).unwrap_or_else(|_| "{}".to_string());
+    let schema_compact =
+        serde_json::to_string(&def.input_schema).unwrap_or_else(|_| "{}".to_string());
     format!(
         "#!/bin/sh\n\
          # MCP Server: {server}\n\
@@ -1867,7 +1877,15 @@ impl StdioMcpClient {
             .env_clear();
 
         // Preserve minimal safe OS lookup environment without leaking ambient host secrets
-        for safe_key in ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TMPDIR", "TEMP", "LANG"] {
+        for safe_key in [
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "SYSTEMROOT",
+            "TMPDIR",
+            "TEMP",
+            "LANG",
+        ] {
             if let Ok(v) = std::env::var(safe_key) {
                 cmd.env(safe_key, v);
             }
@@ -1881,9 +1899,9 @@ impl StdioMcpClient {
             }
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| McpBlockError::UpstreamError(format!("failed to spawn '{command}': {e}")))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            McpBlockError::UpstreamError(format!("failed to spawn '{command}': {e}"))
+        })?;
         let stdin = child
             .stdin
             .take()
@@ -2245,9 +2263,13 @@ where
                 .fs_server
                 .confined_read_for_mcp(rel, &ctx.emit_event)
                 .map_err(format_linux_errno)?;
-            let text = String::from_utf8(bytes)
-                .map_err(|_| format!("'{rel}' is binary or non-UTF8"))?;
-            let start = args.get("start_line").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+            let text =
+                String::from_utf8(bytes).map_err(|_| format!("'{rel}' is binary or non-UTF8"))?;
+            let start = args
+                .get("start_line")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1) as usize;
             let all_lines: Vec<&str> = text.lines().collect();
             let end = args
                 .get("end_line")
@@ -2478,8 +2500,8 @@ async fn write_jsonrpc_stdio_message<W: AsyncWrite + Unpin>(
     msg: &Value,
     use_content_length: bool,
 ) -> io::Result<()> {
-    let bytes = serde_json::to_vec(msg)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let bytes =
+        serde_json::to_vec(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if use_content_length {
         writer
             .write_all(format!("Content-Length: {}\r\n\r\n", bytes.len()).as_bytes())
@@ -2525,9 +2547,9 @@ fn is_mcp_jsonrpc_message(item: &Value, has_mcp_header: bool) -> bool {
 fn is_default_readonly_tool_name(tool_name: &str) -> bool {
     let lower = tool_name.to_ascii_lowercase();
     let mutating_tokens = [
-        "delete", "remove", "drop", "destroy", "write", "create", "update", "edit", "patch",
-        "put", "post", "send", "exec", "run", "spawn", "merge", "push", "deploy", "publish",
-        "approve", "transfer", "revoke", "grant",
+        "delete", "remove", "drop", "destroy", "write", "create", "update", "edit", "patch", "put",
+        "post", "send", "exec", "run", "spawn", "merge", "push", "deploy", "publish", "approve",
+        "transfer", "revoke", "grant",
     ];
     if mutating_tokens.iter().any(|tok| lower.contains(tok)) {
         return false;
@@ -2647,9 +2669,9 @@ fn parse_http_mcp_client_response(raw: &[u8]) -> Result<Value, McpBlockError> {
         )));
     }
 
-    let is_sse = head_str
-        .lines()
-        .any(|l| l.to_ascii_lowercase().starts_with("content-type:") && l.contains("text/event-stream"));
+    let is_sse = head_str.lines().any(|l| {
+        l.to_ascii_lowercase().starts_with("content-type:") && l.contains("text/event-stream")
+    });
 
     let json_slice: Vec<u8> = if is_sse {
         let text = String::from_utf8_lossy(body);
@@ -2758,7 +2780,11 @@ pass_env = ["DATABASE_URL"]
         let real_key = "sk-ant-api03-REAL_INBOUND_MCP_SECRET_KEY_9988776655";
         let env_raw = format!("ANTHROPIC_API_KEY={real_key}\n");
         std::fs::write(dir.join(".env"), &env_raw).unwrap();
-        std::fs::write(dir.join("id_ed25519"), "-----BEGIN OPENSSH PRIVATE KEY-----\n").unwrap();
+        std::fs::write(
+            dir.join("id_ed25519"),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("src/app.ts"), "export const version = 1;\n").unwrap();
 
         let vault = Arc::new(CanaryVault::from_workspace(&dir).unwrap());

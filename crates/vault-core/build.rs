@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 fn main() {
     let crate_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
-    let out_file = PathBuf::from(&crate_dir).join("include").join("vault_core.h");
+    let out_file = PathBuf::from(&crate_dir)
+        .join("include")
+        .join("vault_core.h");
 
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=cbindgen.toml");

@@ -227,6 +227,38 @@ char *vault_install_ide_connector(const char *target_kind,
                                   const char *cli_bin_path);
 
 /**
+ * Non-destructively installs an IDE connector into an explicit user-authorized destination file
+ * (e.g. a file inside a directory selected via `NSOpenPanel` under the Mac App Store App Sandbox).
+ * Pass null or `""` for `dest_file_path` to use the platform default destination.
+ * Free with `vault_string_free`.
+ *
+ * # Safety
+ * `target_kind`, `root_path`, and `cli_bin_path` must be valid NUL-terminated UTF-8 C strings;
+ * `dest_file_path` may be null or a valid NUL-terminated UTF-8 C string.
+ */
+char *vault_install_ide_connector_at_path(const char *target_kind,
+                                          const char *root_path,
+                                          const char *cli_bin_path,
+                                          const char *dest_file_path);
+
+/**
+ * Resolves the user's real host home directory even when called from inside a macOS App Sandbox
+ * container (`~/Library/Containers/<bundle-id>/Data`). Free with `vault_string_free`.
+ */
+char *vault_real_user_home_dir(void);
+
+/**
+ * Evaluates a Claude Code `PreToolUse` hook JSON payload (`stdin_json`) against `root_path`.
+ * Returns null when the tool call is allowed (`exit 0`), or a newly allocated UTF-8 denial
+ * message when the tool call must be blocked (`exit 2` after printing to `stderr`).
+ * Free non-null return pointers with `vault_string_free`.
+ *
+ * # Safety
+ * `root_path` and `stdin_json` must be valid NUL-terminated UTF-8 C strings.
+ */
+char *vault_evaluate_claude_hook(const char *root_path, const char *stdin_json);
+
+/**
  * Frees a heap C string returned by `vault_scan_workspace_manifest`.
  *
  * # Safety

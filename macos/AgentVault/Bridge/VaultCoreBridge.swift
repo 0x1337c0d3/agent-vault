@@ -49,6 +49,23 @@ final class VaultCoreBridge: @unchecked Sendable {
         return String(cString: ptr)
     }
 
+    static func realUserHomeDirectory() -> URL {
+        if let ptr = vault_real_user_home_dir() {
+            defer { vault_string_free(ptr) }
+            let path = String(cString: ptr)
+            if !path.isEmpty {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    static func ensureHostSshPubkey() -> String? {
+        guard let ptr = vault_ensure_host_ssh_pubkey() else { return nil }
+        defer { vault_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
     static func companionCliPath() -> String {
         let fm = FileManager.default
         if let bundled = Bundle.main.executableURL?
@@ -58,7 +75,7 @@ final class VaultCoreBridge: @unchecked Sendable {
         {
             return bundled.path
         }
-        let localBin = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agent-vault")
+        let localBin = realUserHomeDirectory().appendingPathComponent(".local/bin/agent-vault")
         if fm.isExecutableFile(atPath: localBin.path) {
             return localBin.path
         }
@@ -99,16 +116,26 @@ final class VaultCoreBridge: @unchecked Sendable {
         }
     }
 
-    static func installIdeConnector(target: String, at url: URL) -> String? {
+    static func installIdeConnector(target: String, at url: URL, destinationFile: URL? = nil) -> String? {
         let cliPath = companionCliPath()
         return target.withCString { cTarget in
             url.path.withCString { cRoot in
                 cliPath.withCString { cCli in
-                    guard let ptr = vault_install_ide_connector(cTarget, cRoot, cCli) else {
-                        return nil
+                    if let destPath = destinationFile?.path {
+                        return destPath.withCString { cDest in
+                            guard let ptr = vault_install_ide_connector_at_path(cTarget, cRoot, cCli, cDest) else {
+                                return nil
+                            }
+                            defer { vault_string_free(ptr) }
+                            return String(cString: ptr)
+                        }
+                    } else {
+                        guard let ptr = vault_install_ide_connector(cTarget, cRoot, cCli) else {
+                            return nil
+                        }
+                        defer { vault_string_free(ptr) }
+                        return String(cString: ptr)
                     }
-                    defer { vault_string_free(ptr) }
-                    return String(cString: ptr)
                 }
             }
         }

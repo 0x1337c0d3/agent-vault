@@ -34,6 +34,8 @@ final class SandboxVMController: NSObject, @unchecked Sendable {
     private var socketListener: VZVirtioSocketListener?
     private var consoleReadPipe: Pipe?
     private var consoleWritePipe: Pipe?
+    private var toolsLockFd: Int32 = -1
+    private var ephemeralCloneURL: URL?
 
     #if DEBUG
     private var loopbackTask: DispatchQueue?
@@ -69,35 +71,59 @@ final class SandboxVMController: NSObject, @unchecked Sendable {
 
                 let config: VZVirtualMachineConfiguration
                 do {
-                    config = try self.buildConfiguration(assets: assets, toolsDiskURL: toolsDiskURL)
+                    config = try self.buildConfiguration(assets: assets, toolsDiskURL: toolsDiskURL, forceClone: false)
                     precondition(config.networkDevices.isEmpty, "Invariant violation: VM must have zero network devices")
                     precondition(config.directorySharingDevices.isEmpty, "Invariant violation: VM must have zero VirtioFS shares")
                     try config.validate()
                 } catch {
+                    self.releaseToolsDiskResources()
                     cont.resume(throwing: error)
                     return
                 }
 
-                let vm = VZVirtualMachine(configuration: config, queue: self.vmQueue)
-                vm.delegate = self
-                self.virtualMachine = vm
+                let startWithConfig: (VZVirtualMachineConfiguration, @escaping (Result<Void, Error>) -> Void) -> Void = { cfg, done in
+                    let vm = VZVirtualMachine(configuration: cfg, queue: self.vmQueue)
+                    vm.delegate = self
+                    self.virtualMachine = vm
 
-                // Register single VZVirtioSocketListener across ports 5000 (9P), 5001 (Proxy), 5002 (Control+PTY)
-                let listener = VZVirtioSocketListener()
-                listener.delegate = self
-                self.socketListener = listener
+                    let listener = VZVirtioSocketListener()
+                    listener.delegate = self
+                    self.socketListener = listener
 
-                if let socketDevice = vm.socketDevices.first as? VZVirtioSocketDevice {
-                    socketDevice.setSocketListener(listener, forPort: UInt32(PORT_FS_9P))
-                    socketDevice.setSocketListener(listener, forPort: UInt32(PORT_PROXY))
-                    socketDevice.setSocketListener(listener, forPort: UInt32(PORT_CONTROL_PTY))
+                    if let socketDevice = vm.socketDevices.first as? VZVirtioSocketDevice {
+                        socketDevice.setSocketListener(listener, forPort: UInt32(PORT_FS_9P))
+                        socketDevice.setSocketListener(listener, forPort: UInt32(PORT_PROXY))
+                        socketDevice.setSocketListener(listener, forPort: UInt32(PORT_CONTROL_PTY))
+                    }
+
+                    vm.start(completionHandler: done)
                 }
 
-                vm.start { result in
+                startWithConfig(config) { [weak self] result in
+                    guard let self else {
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
                     switch result {
                     case .success:
                         cont.resume(returning: ())
                     case let .failure(error):
+                        if self.ephemeralCloneURL == nil,
+                           let retryCfg = try? self.buildConfiguration(assets: assets, toolsDiskURL: toolsDiskURL, forceClone: true),
+                           (try? retryCfg.validate()) != nil
+                        {
+                            startWithConfig(retryCfg) { [weak self] retryResult in
+                                switch retryResult {
+                                case .success:
+                                    cont.resume(returning: ())
+                                case let .failure(retryErr):
+                                    self?.releaseToolsDiskResources()
+                                    cont.resume(throwing: retryErr)
+                                }
+                            }
+                            return
+                        }
+                        self.releaseToolsDiskResources()
                         cont.resume(throwing: error)
                     }
                 }
@@ -105,7 +131,19 @@ final class SandboxVMController: NSObject, @unchecked Sendable {
         }
     }
 
-    private func buildConfiguration(assets: GuestImageAssets, toolsDiskURL: URL) throws -> VZVirtualMachineConfiguration {
+    private func releaseToolsDiskResources() {
+        if let cow = ephemeralCloneURL {
+            try? FileManager.default.removeItem(at: cow)
+            ephemeralCloneURL = nil
+        }
+        if toolsLockFd >= 0 {
+            Darwin.close(toolsLockFd)
+            toolsLockFd = -1
+        }
+    }
+
+    private func buildConfiguration(assets: GuestImageAssets, toolsDiskURL: URL, forceClone: Bool) throws -> VZVirtualMachineConfiguration {
+        releaseToolsDiskResources()
         let config = VZVirtualMachineConfiguration()
 
         let hostCores = ProcessInfo.processInfo.activeProcessorCount
@@ -126,14 +164,35 @@ final class SandboxVMController: NSObject, @unchecked Sendable {
         // 1. Entropy device for fast guest CSPRNG seeding
         config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 
-        // 2. Persistent user sparse disk (`agent-tools.img`) mounted at `/opt/agent-tools`
-        let diskAttachment = try VZDiskImageStorageDeviceAttachment(
-            url: toolsDiskURL,
-            readOnly: false,
-            cachingMode: .cached,
-            synchronizationMode: .fsync
-        )
-        let blockConfig = VZVirtioBlockDeviceConfiguration(attachment: diskAttachment)
+        // 2. Persistent user sparse disk (`agent-tools.img`) or zero-copy APFS CoW fallback
+        var diskAttachment: VZDiskImageStorageDeviceAttachment?
+        if !forceClone {
+            let lockFd = SparseDiskManager.acquirePrimaryToolsDiskLock(for: toolsDiskURL)
+            if lockFd >= 0 {
+                if let primary = try? VZDiskImageStorageDeviceAttachment(
+                    url: toolsDiskURL,
+                    readOnly: false,
+                    cachingMode: .cached,
+                    synchronizationMode: .fsync
+                ) {
+                    self.toolsLockFd = lockFd
+                    diskAttachment = primary
+                } else {
+                    Darwin.close(lockFd)
+                }
+            }
+        }
+        if diskAttachment == nil {
+            let cowURL = try SparseDiskManager.createEphemeralToolsClone(from: toolsDiskURL)
+            self.ephemeralCloneURL = cowURL
+            diskAttachment = try VZDiskImageStorageDeviceAttachment(
+                url: cowURL,
+                readOnly: false,
+                cachingMode: .cached,
+                synchronizationMode: .none
+            )
+        }
+        let blockConfig = VZVirtioBlockDeviceConfiguration(attachment: diskAttachment!)
         blockConfig.blockDeviceIdentifier = "agent-tools"
         config.storageDevices = [blockConfig]
 
@@ -186,17 +245,20 @@ final class SandboxVMController: NSObject, @unchecked Sendable {
         #endif
 
         vmQueue.async { [weak self] in
-            guard let self, let vm = self.virtualMachine else { return }
-            if let socketDevice = vm.socketDevices.first as? VZVirtioSocketDevice {
-                socketDevice.removeSocketListener(forPort: UInt32(PORT_FS_9P))
-                socketDevice.removeSocketListener(forPort: UInt32(PORT_PROXY))
-                socketDevice.removeSocketListener(forPort: UInt32(PORT_CONTROL_PTY))
-            }
-            if vm.canStop {
-                vm.stop { _ in }
+            guard let self else { return }
+            if let vm = self.virtualMachine {
+                if let socketDevice = vm.socketDevices.first as? VZVirtioSocketDevice {
+                    socketDevice.removeSocketListener(forPort: UInt32(PORT_FS_9P))
+                    socketDevice.removeSocketListener(forPort: UInt32(PORT_PROXY))
+                    socketDevice.removeSocketListener(forPort: UInt32(PORT_CONTROL_PTY))
+                }
+                if vm.canStop {
+                    vm.stop { _ in }
+                }
             }
             self.virtualMachine = nil
             self.socketListener = nil
+            self.releaseToolsDiskResources()
         }
     }
 
@@ -353,10 +415,12 @@ extension SandboxVMController: VZVirtioSocketListenerDelegate {
 
 extension SandboxVMController: VZVirtualMachineDelegate {
     func guestDidStop(_ virtualMachine: VZVirtualMachine) {
+        releaseToolsDiskResources()
         onVmStopped(nil)
     }
 
     func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
+        releaseToolsDiskResources()
         onVmStopped(error.localizedDescription)
     }
 }

@@ -37,6 +37,9 @@ struct TerminalSurfaceView: NSViewRepresentable {
 
     func updateNSView(_ nsView: TerminalView, context: Context) {
         context.coordinator.store = store
+        nsView.nativeBackgroundColor = VaultTheme.terminalBackground
+        nsView.nativeForegroundColor = VaultTheme.terminalForeground
+        nsView.caretColor = VaultTheme.terminalCursor
     }
 
     private static func preferredTerminalFont() -> NSFont {

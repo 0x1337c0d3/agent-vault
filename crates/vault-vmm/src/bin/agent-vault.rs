@@ -11,7 +11,7 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 use vault_core::audit::resolve_audit_log_path;
 use vault_core::control::PORT_CONTROL_PTY;
-use vault_core::desktop::ensure_host_ssh_keypair_rust;
+use vault_core::desktop::{ensure_host_ssh_keypair_rust, evaluate_claude_pre_tool_use_rust};
 use vault_core::events::VaultEvent;
 use vault_core::{scan_workspace_manifest_rust, VaultSession};
 use vault_vmm::{
@@ -27,6 +27,7 @@ USAGE:
   agent-vault [options] [--] [command [args...]]
   agent-vault status [-C <dir>]
   agent-vault mcp [-C <dir>] [-v]
+  agent-vault claude-hook [-C <dir>]
   agent-vault exec [--stdio | -t | -T] [-C <dir>] [-v] [--] <command...>
   agent-vault ssh-stdio [-C <dir>] [-v]
   agent-vault logs [-f] [-n <lines>] [--path]
@@ -65,6 +66,9 @@ enum ExecPtyPolicy {
 enum CliAction {
     Help,
     Status {
+        workspace: PathBuf,
+    },
+    ClaudeHook {
         workspace: PathBuf,
     },
     Logs {
@@ -106,6 +110,24 @@ fn parse_cli_args(raw_args: &[String], default_cwd: &Path) -> Result<CliAction, 
 
     match raw_args[0].as_str() {
         "-h" | "--help" | "help" => Ok(CliAction::Help),
+        "claude-hook" => {
+            let mut workspace = default_cwd.to_path_buf();
+            let mut i = 1;
+            while i < raw_args.len() {
+                match raw_args[i].as_str() {
+                    "-h" | "--help" => return Ok(CliAction::Help),
+                    "-C" | "--dir" => {
+                        if i + 1 >= raw_args.len() {
+                            return Err(format!("{} requires a directory path", raw_args[i]));
+                        }
+                        workspace = PathBuf::from(&raw_args[i + 1]);
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            Ok(CliAction::ClaudeHook { workspace })
+        }
         "status" => {
             let mut workspace = default_cwd.to_path_buf();
             let mut i = 1;
@@ -1040,6 +1062,17 @@ fn main() {
     match action {
         CliAction::Help => {
             print_help();
+        }
+        CliAction::ClaudeHook { workspace } => {
+            use std::io::Read;
+            let ws = canonicalize_or_keep(workspace);
+            let mut stdin_buf = String::new();
+            let _ = std::io::stdin().read_to_string(&mut stdin_buf);
+            if let Some(deny_reason) = evaluate_claude_pre_tool_use_rust(&ws, &stdin_buf) {
+                eprintln!("{deny_reason}");
+                std::process::exit(2);
+            }
+            std::process::exit(0);
         }
         CliAction::Status { workspace } => {
             let ws = canonicalize_or_keep(workspace);
